@@ -81,6 +81,7 @@ function loadMachine() {
     NativeStorage: nativeStorage,
     _handlers: {},
     addEventListener(type, fn) { (win._handlers[type] ||= []).push(fn); },
+    getComputedStyle(node) { return (node && node._cs) || { position: "static", pointerEvents: "auto", display: "block" }; },
   };
   const sandbox = {
     document: doc,
@@ -268,6 +269,31 @@ test('⑫ 模组浮层（#ge-plus-fab / data-gp-ui）上的触摸必须原样放
   m2.fire('touchend', { target: el2, points: [] });
   m2.tick(60);
   assert.equal(m2.events.length, 0, 'data-gp-ui 元素上不应产生合成鼠标事件');
+});
+// ---------- 契约 13：固定定位的模组浮层（任意 id）也必须放行 ----------
+// 依据：24 个 JS 模组里有多个自建 position:fixed HUD；不按 id 白名单，而按"fixed + 可交互"判定。
+test('⑬ position:fixed 的可交互浮层必须放行（pointer-events:none 的不放行）', () => {
+  const mk = (cs) => {
+    const m = loadMachine();
+    const el = makeTarget('mod-hud', 'some-mod-hud');
+    el.parentElement = m.body;
+    el._cs = cs;
+    return { m, el };
+  };
+  {
+    const { m, el } = mk({ position: 'fixed', pointerEvents: 'auto', display: 'block' });
+    m.fire('touchstart', { target: el, points: [p(1, 50, 50)] });
+    m.tick(60);
+    m.fire('touchend', { target: el, points: [] });
+    m.tick(60);
+    assert.equal(m.events.length, 0, 'fixed 可交互浮层上不应产生合成鼠标事件');
+  }
+  {
+    const { m, el } = mk({ position: 'fixed', pointerEvents: 'none', display: 'block' });
+    m.fire('touchstart', { target: el, points: [p(1, 50, 50)] });
+    m.tick(60);
+    assert.ok(m.events.length > 0, 'pointer-events:none 的装饰层不应放行（应翻译成游戏点击）');
+  }
 });
 // ---------- 契约 7：touch-action 兜底样式必须被注入（幂等由 getElementById 保证）----------
 test('⑦ 必须给游戏容器注入 touch-action:none 兜底样式', () => {

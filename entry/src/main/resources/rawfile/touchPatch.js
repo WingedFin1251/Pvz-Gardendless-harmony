@@ -76,6 +76,26 @@ function isGpPanelElement(target) {
         if (elId.indexOf('ge-plus-') === 0 || elId.indexOf('gep-') === 0) {
             return true;
         }
+        // 通用规则：**固定定位且可交互**的元素一律放行（模组自建的 HUD/胶囊/面板基本都是 position:fixed）。
+        // 依据：游戏输入全部走 #GameCanvas（页面里唯一的 fixed 元素是负载自己的 game-window 对话框，本就该放行）。
+        if (typeof window.getComputedStyle === 'function') {
+            try {
+                var cs = window.getComputedStyle(el, null);
+                if (cs && cs.position === 'fixed' && cs.pointerEvents !== 'none' && cs.display !== 'none') {
+                    return true;
+                }
+            } catch (styleErr) { }
+        }
+        // 通用规则：**固定定位且可交互**的元素一律放行（模组自建的 HUD/胶囊/面板基本都是 position:fixed）。
+        // 依据：游戏输入全部走 #GameCanvas（页面里唯一的 fixed 元素是负载自己的 game-window 对话框，本就该放行）。
+        if (typeof window.getComputedStyle === 'function') {
+            try {
+                var cs = window.getComputedStyle(el, null);
+                if (cs && cs.position === 'fixed' && cs.pointerEvents !== 'none' && cs.display !== 'none') {
+                    return true;
+                }
+            } catch (styleErr) { }
+        }
         var tag = el.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true) {
             return true;

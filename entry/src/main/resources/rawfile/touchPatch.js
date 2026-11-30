@@ -63,6 +63,19 @@ function isGpPanelElement(target) {
             el.classList.contains('gp-recovery-screen'))) {
             return true;
         }
+        // 第三方模组的浮层 UI（GE Plus 的胶囊 #ge-plus-fab、面板 #ge-plus-probe-hud 等）。
+        // 这些元素自带 touchstart/touchend/click 监听；一旦被"翻译成游戏点击"，它们的监听永远收不到事件
+        // ⇒ 表现为"胶囊点不动"。两条契约：
+        //   ① 显式标记：元素（或祖先）带 data-gp-ui / data-gep-ui 属性；
+        //   ② 兼容已知命名：id 以 ge-plus- / gep- 开头（GE Plus 系列）。
+        if (typeof el.hasAttribute === 'function' &&
+            (el.hasAttribute('data-gp-ui') || el.hasAttribute('data-gep-ui'))) {
+            return true;
+        }
+        var elId = typeof el.id === 'string' ? el.id : '';
+        if (elId.indexOf('ge-plus-') === 0 || elId.indexOf('gep-') === 0) {
+            return true;
+        }
         var tag = el.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true) {
             return true;

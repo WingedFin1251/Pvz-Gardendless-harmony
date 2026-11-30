@@ -21,6 +21,7 @@ function makeTarget(name, id, classes) {
     id: id || '',
     tagName: 'DIV',
     isContentEditable: false,
+    hasAttribute: () => false,
     classList: { contains: (c) => cls.indexOf(c) >= 0 },
     parentElement: null,
     dispatched: [],
@@ -243,6 +244,31 @@ test('⑥ gp-f1-hint / gp-recovery-screen 上的触摸必须原样放行', () =>
   }
 });
 
+// ---------- 契约 12：第三方模组浮层（GE Plus 胶囊）必须原样放行 ----------
+// 背景（2026-11-30）：GE Plus 的 #ge-plus-fab 自带 touchstart/touchend/click；
+// 若被翻译成游戏点击，胶囊就点不动（真实故障）。
+test('⑫ 模组浮层（#ge-plus-fab / data-gp-ui）上的触摸必须原样放行', () => {
+  for (const [name, id] of [['ge-plus-fab', 'ge-plus-fab'], ['gep- 前缀', 'gep-foo']]) {
+    const m = loadMachine();
+    const el = makeTarget(name, id);
+    el.parentElement = m.body;
+    m.fire('touchstart', { target: el, points: [p(1, 60, 60)] });
+    m.tick(60);
+    m.fire('touchend', { target: el, points: [] });
+    m.tick(60);
+    assert.equal(m.events.length, 0, name + ' 上不应产生合成鼠标事件（实际: ' + JSON.stringify(m.events) + '）');
+  }
+  // 显式契约：带 data-gp-ui 的任意元素同样放行
+  const m2 = loadMachine();
+  const el2 = makeTarget('mod-ui');
+  el2.parentElement = m2.body;
+  el2.hasAttribute = (n) => n === 'data-gp-ui';
+  m2.fire('touchstart', { target: el2, points: [p(1, 10, 10)] });
+  m2.tick(60);
+  m2.fire('touchend', { target: el2, points: [] });
+  m2.tick(60);
+  assert.equal(m2.events.length, 0, 'data-gp-ui 元素上不应产生合成鼠标事件');
+});
 // ---------- 契约 7：touch-action 兜底样式必须被注入（幂等由 getElementById 保证）----------
 test('⑦ 必须给游戏容器注入 touch-action:none 兜底样式', () => {
   const m = loadMachine();

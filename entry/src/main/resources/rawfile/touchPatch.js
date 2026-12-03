@@ -55,6 +55,10 @@ function isGpPanelElement(target) {
     }
     var el = target;
     while (el && el !== document.body) {
+        // 画布/容器自身永远算"游戏输入"，即使被设成 position:fixed 也不能放行
+        if (el === getGameCanvas() || el.id === 'GameDiv' || el.id === 'Cocos3dGameContainer') {
+            return false;
+        }
         if (el.id === 'gp-overlay' || el.id === 'ge-toast-wrap') {
             return true;
         }
@@ -75,16 +79,6 @@ function isGpPanelElement(target) {
         var elId = typeof el.id === 'string' ? el.id : '';
         if (elId.indexOf('ge-plus-') === 0 || elId.indexOf('gep-') === 0) {
             return true;
-        }
-        // 通用规则：**固定定位且可交互**的元素一律放行（模组自建的 HUD/胶囊/面板基本都是 position:fixed）。
-        // 依据：游戏输入全部走 #GameCanvas（页面里唯一的 fixed 元素是负载自己的 game-window 对话框，本就该放行）。
-        if (typeof window.getComputedStyle === 'function') {
-            try {
-                var cs = window.getComputedStyle(el, null);
-                if (cs && cs.position === 'fixed' && cs.pointerEvents !== 'none' && cs.display !== 'none') {
-                    return true;
-                }
-            } catch (styleErr) { }
         }
         // 通用规则：**固定定位且可交互**的元素一律放行（模组自建的 HUD/胶囊/面板基本都是 position:fixed）。
         // 依据：游戏输入全部走 #GameCanvas（页面里唯一的 fixed 元素是负载自己的 game-window 对话框，本就该放行）。
@@ -133,8 +127,58 @@ var TWO_TAP_MAX_MOVE = 12;   // 双指中点位移超过它就算滚动，不算
 var _firstTouchAt = 0;       // 第一根手指落下的时间戳（判定“双指是否同时按下”）
 var TWO_TAP_MAX_STAGGER = 160;   // 两指落下间隔超过它就当“先后两次单指”，不判右键
 
+/** 上一次释放还在 16ms 延迟队列里时，让它的 mouseup 先落地（保证 up 先于本次 down） */
+var _releaseTimer = -1;
+var _pendingReleaseFire = null;
+
+function flushPendingRelease() {
+    if (_releaseTimer !== -1) {
+        clearTimeout(_releaseTimer);
+        _releaseTimer = -1;
+        var fn = _pendingReleaseFire;
+        _pendingReleaseFire = null;
+        if (fn) {
+            try { fn(); } catch (e) { /* ignore */ }
+        }
+    }
+}
+
+/** 松手前把"同帧内还没来得及派发"的最后一条 move 补上（否则拖拽落点会停在上一帧） */
+function flushPendingMove() {
+    var pending = _pendingMove;
+    _pendingMove = null;
+    _moveScheduled = false;
+    if (pending && _gestureTarget) {
+        try {
+            _gestureTarget.dispatchEvent(createMouseEvent("mousemove", pending, 0));
+        } catch (e) { /* ignore */ }
+    }
+}
+
+/** 多指手势开始：左键还没发出 ⇒ 静默取消；已经发出 ⇒ 补 up 结束左键态（保留手势归属） */
+function cancelOrReleaseLeftPress(reason) {
+    // 先丢弃待发 move：双指语义由中点决定，把单指残留位移冲刷出去只会让光标抖一下
+    _pendingMove = null;
+    _moveScheduled = false;
+    if (_pressTimer !== -1) {
+        clearTimeout(_pressTimer);
+        _pressTimer = -1;
+        _pressedTarget = null;
+        return;
+    }
+    if (_pressedTarget) {
+        var saved = _gestureTarget;
+        releasePress(reason, 0);
+        _gestureTarget = saved;
+    }
+}
+
 /** 结束一次按下：必要时**补发 mousedown**（保证轻点也算点击），再发 mouseup */
 function releasePress(reason, delayMs) {
+    // 1) 上一跳还在延迟队列里的 mouseup 先落地（up 必须先于新的 down）
+    flushPendingRelease();
+    // 2) 松手前补上同帧内尚未派发的最后一条 move
+    flushPendingMove();
     // 本次手势到此为止：归属复位（up 用的是已经复制走的 _pressedTarget，不受影响）
     _gestureTarget = null;
     if (_pressTimer !== -1) {
@@ -159,6 +203,8 @@ function releasePress(reason, delayMs) {
     _pressedTarget = null;
     var touch = _lastTouch;
     var fire = function() {
+        _releaseTimer = -1;
+        _pendingReleaseFire = null;
         try {
             target.dispatchEvent(createMouseEvent("mouseup", touch, 0));
         } catch (e) {
@@ -166,7 +212,8 @@ function releasePress(reason, delayMs) {
         }
     };
     if (delayMs && delayMs > 0) {
-        setTimeout(fire, delayMs);
+        _pendingReleaseFire = fire;
+        _releaseTimer = setTimeout(fire, delayMs);
     } else {
         fire();
     }
@@ -199,85 +246,82 @@ function createMouseEvent(type, touch, button) {
 
 // ==================== touchstart ====================
 document.addEventListener("touchstart", function(event) {
-    // ⚠️ 按下态只认"第一根手指"（touches.length === 1）。
-    //    上一版在**每次** touchstart 都自愈并重新登记按下态，导致双指/三指手势
-    //    （滚动、右键）也被当成"新的一次按下" ⇒ 手势中途补发 mouseup + 多发一个 mousedown
-    //    ⇒ 表现为"手感变钝、点不动"。这里修掉这个回归。
-    var isFirstFinger = (event.touches.length === 1);
-    if (isFirstFinger) {
+    var fingerCount = event.touches.length;
+    var isFirstFinger = (fingerCount === 1);
+    // "手势开始" = 当前所有手指都是这一批新按下的（同时按两指时 changedTouches.length === touches.length）
+    var isGestureStart = !!(event.changedTouches && event.changedTouches.length === fingerCount);
+
+    if (isGestureStart) {
         _firstTouchAt = (typeof Date !== "undefined" && Date.now) ? Date.now() : 0;
-        // 自愈：上一次按下若没正常抬起（touchcancel / 拖到 GP 面板松手 / 极短点击），
-        // 先补发一次 mouseup，再开始这次触摸 —— 用户不必重启应用。
+        // 自愈：上一次按下若没正常抬起（touchcancel / 拖到 GP 面板松手 / 极短点击），先补一次 up
         releasePress('新的 touchstart 到来时仍有残留按下态', 0);
+        if (isGpPanelElement(event.target)) {
+            _gestureTarget = null;   // 面板手势：整段放行，不翻译、不拦截
+            return;
+        }
+        var firstTouch = event.changedTouches[0];
+        _lastTouch = firstTouch;
+        _gestureTarget = eventTarget(firstTouch.target);
     }
 
-    if (isGpPanelElement(event.target)) {
-        _gestureTarget = null;   // 面板手势：整段放行，不翻译
+    // 面板手势（含随后落下的手指）：整段放行，不 consume
+    if (_gestureTarget === null) {
         return;
     }
 
-    var touch = event.changedTouches[0];
-    _lastTouch = touch;
-    // 归属只判一次：本次手势之后所有合成事件都打到它（B3）
-    var gestureTarget = eventTarget(touch.target);
-    _gestureTarget = gestureTarget;
-
-    if (event.touches.length === 3) {
-        _twoFingerTap = null;   // 三指接管，别再判双指轻点
-        var downEv = createMouseEvent("mousedown", touch, 2);
-        var upEv = createMouseEvent("mouseup", touch, 2);
-        setTimeout(function() { gestureTarget.dispatchEvent(downEv); }, DELAY_TIME);
-        setTimeout(function() { gestureTarget.dispatchEvent(upEv); }, DELAY_TIME * 2);
-    }
-
-    if (event.touches.length === 2) {
-        var t1 = event.touches[0], t2 = event.touches[1];
-        _lastYScroll = (t1.clientY + t2.clientY) / 2;
-        // 双指轻点 = 右键（比三指可靠：系统会抢三指手势，且三指很难同步按下）
-        // 只有"两指几乎同时落下"才算；先后两次单指（间隔 > 160ms）不判右键，避免误触。
-        var _now2 = (typeof Date !== "undefined" && Date.now) ? Date.now() : 0;
-        var _sameTime = (!_now2 || !_firstTouchAt) ? true : (_now2 - _firstTouchAt <= TWO_TAP_MAX_STAGGER);
-        _twoFingerTap = _sameTime ? {
-            x: (t1.clientX + t2.clientX) / 2,
-            y: (t1.clientY + t2.clientY) / 2,
-            moved: false
-        } : null;
-        // 第二指落下时取消"尚未派发"的左键按下，避免二指手势先污染游戏（例如误选卡牌）
-        if (_pressTimer !== -1) {
-            clearTimeout(_pressTimer);
+    // 单指：定位 + 延迟左键按下
+    if (isFirstFinger) {
+        var touch1 = event.changedTouches[0];
+        _lastTouch = touch1;
+        var gestureTarget = _gestureTarget;
+        gestureTarget.dispatchEvent(createMouseEvent("mousemove", touch1, 0));
+        _lastX = touch1.clientX;
+        _lastY = touch1.clientY;
+        var downTouch = touch1;
+        _pressedTarget = gestureTarget;
+        _pressTimer = setTimeout(function() {
             _pressTimer = -1;
-            _pressedTarget = null;
-        }
-    }
-
-    // 首次 MOVE 无条件分发（光标定位到触摸点）
-    gestureTarget.dispatchEvent(createMouseEvent("mousemove", touch, 0));
-    _lastX = touch.clientX;
-    _lastY = touch.clientY;
-
-    // 多指手势不是"新的一次按下"：只处理上面的滚动/右键分支，绝不碰按下态
-    if (!isFirstFinger) {
+            try {
+                gestureTarget.dispatchEvent(createMouseEvent("mousedown", downTouch, 0));
+            } catch (e) {
+                console.error('[TouchPatch] 派发 mousedown 失败: ' + (e && e.message ? e.message : String(e)));
+                _pressedTarget = null;
+            }
+        }, DELAY_TIME);
         event.preventDefault();
         event.stopPropagation();
         return;
     }
 
-    // DOWN 延迟执行，防止误触；同时登记"按下态"，供任何结束路径补发 mouseup
-    var downTouch = touch;
-    _pressedTarget = gestureTarget;   // 释放时按这个目标补发 mouseup（releasePress 里用）
-    _pressTimer = setTimeout(function() {
-        _pressTimer = -1;
-        try {
-            gestureTarget.dispatchEvent(createMouseEvent("mousedown", downTouch, 0));
-        } catch (e) {
-            console.error('[TouchPatch] 派发 mousedown 失败: ' + (e && e.message ? e.message : String(e)));
-            _pressedTarget = null;
-        }
-    }, DELAY_TIME);
+    // ② 多指升级：先丢弃待发 move（必须早于 releasePress），再收尾左键态
+    cancelOrReleaseLeftPress('升级为多指手势');
+
+    // ③ 三指及以上：consume，但不合成任何事件（把三指留给系统，避免"半放行"）
+    if (fingerCount >= 3) {
+        _twoFingerTap = null;
+        _lastYScroll = null;
+        _pendingMove = null;
+        _moveScheduled = false;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+    }
+
+    // ④ 双指：arm「双指轻点=右键」+ 记录滚动起点；不发首次 move
+    var touch2 = event.changedTouches[0];
+    if (touch2) { _lastTouch = touch2; }
+    var t1 = event.touches[0], t2 = event.touches[1];
+    _lastYScroll = (t1.clientY + t2.clientY) / 2;
+    var _now2 = (typeof Date !== "undefined" && Date.now) ? Date.now() : 0;
+    var _sameTime = (!_now2 || !_firstTouchAt) ? true : (_now2 - _firstTouchAt <= TWO_TAP_MAX_STAGGER);
+    _twoFingerTap = _sameTime ? {
+        x: (t1.clientX + t2.clientX) / 2,
+        y: (t1.clientY + t2.clientY) / 2,
+        moved: false
+    } : null;
     event.preventDefault();
     event.stopPropagation();
 }, { capture: true, passive: false });
-
 // ==================== touchmove ====================
 // ==================== MOVE 按帧合并（报告 P2⑫）====================
 // 一帧内可能收到多个 touchmove。以前每个都 setTimeout 派发一次 ⇒ 同一帧里重复的 mousemove
@@ -310,7 +354,15 @@ document.addEventListener("touchmove", function(event) {
     // ⚠️ 只看 touchstart 定下的归属（B3）：命中面板的手势整段放行；
     //    从游戏区拖到面板上方时**必须继续发 move**（旧实现按 event.target 提前 return ⇒ 光标/植物卡在边界）
     if (_gestureTarget === null) return;
-
+    // 三指及以上：consume，但不合成任何事件（与 touchstart 的"三指零事件"一致）
+    if (event.touches.length >= 3) {
+        _pendingMove = null;
+        _moveScheduled = false;
+        _twoFingerTap = null;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+    }
     var touch = event.changedTouches[0];
     if (touch) { _lastTouch = touch; }   // 记住最新坐标：中断复位时用它补 up 比用陈旧坐标安全
 
@@ -352,7 +404,7 @@ document.addEventListener("touchmove", function(event) {
     // MOVE：阈值过滤（少发）＋ 按帧合并（同帧只发最后一个点）
     var dx = touch.clientX - _lastX;
     var dy = touch.clientY - _lastY;
-    if (dx * dx + dy * dy >= MOVE_THRESHOLD * MOVE_THRESHOLD) {
+    if (event.touches.length === 1 && dx * dx + dy * dy >= MOVE_THRESHOLD * MOVE_THRESHOLD) {
         _lastX = touch.clientX;
         _lastY = touch.clientY;
         scheduleMove(touch);
@@ -376,6 +428,8 @@ document.addEventListener("touchend", function(event) {
     if (event.touches.length === 0) {
         // 双指轻点（未滚动）→ 合成右键：先 move 定位，再 down/up（button=2）
         if (_twoFingerTap && !_twoFingerTap.moved && _gestureTarget) {
+            _pendingMove = null;
+            _moveScheduled = false;
             var rf = { clientX: _twoFingerTap.x, clientY: _twoFingerTap.y, screenX: _twoFingerTap.x, screenY: _twoFingerTap.y };
             try {
                 _gestureTarget.dispatchEvent(createMouseEvent("mousemove", rf, 0));
@@ -433,7 +487,7 @@ document.addEventListener('visibilitychange', function() {
         var style = document.createElement('style');
         style.id = 'touchpatch-touch-action';
         style.textContent = '#GameDiv,#Cocos3dGameContainer,#GameCanvas{touch-action:none !important;}';
-        var host = document.head || document.body;
+        var host = document.head || document.body || document.documentElement;
         if (host && host.appendChild) { host.appendChild(style); }
     } catch (e) {
         console.warn('[TouchPatch] 注入 touch-action 失败: ' + (e && e.message ? e.message : String(e)));

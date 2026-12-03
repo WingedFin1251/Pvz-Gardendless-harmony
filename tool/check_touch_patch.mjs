@@ -118,15 +118,18 @@ function loadMachine() {
   }
 
   /** 派发一个触摸事件到 document 上的处理器 */
-  function fire(type, { target, points }) {
+  function fire(type, { target, points, changed }) {
     const handler = (doc._handlers[type] || [])[0];
     if (!handler) throw new Error('没有 ' + type + ' 处理器');
-    const touchList = points.map((p) => ({ identifier: p.id, screenX: p.x, screenY: p.y, clientX: p.x, clientY: p.y, target }));
+    const mk = (p) => ({ identifier: p.id, screenX: p.x, screenY: p.y, clientX: p.x, clientY: p.y, target });
+    const touchList = points.map(mk);
+    // changed=本次新增/抬起的手指；touchstart 默认"全部都是新按下的"，其它事件默认第一个
+    const changedPoints = changed || (type === 'touchstart' ? points : points.slice(0, 1));
     const ev = {
       type,
       target,
       touches: touchList,
-      changedTouches: touchList.slice(0, 1),
+      changedTouches: changedPoints.map(mk),
       cancelable: true,
       preventDefault() {},
       stopPropagation() {},
@@ -205,18 +208,19 @@ test('④ 第二根手指落下不得再发 mousedown，全指抬起只发一次
   m.tick(50);
   const downAfterFirst = typesOf(m.events).filter((x) => x === 'mousedown').length;
   assert.equal(downAfterFirst, 1, '第一根手指应恰好一个 mousedown');
-  // 第二根手指落下（双指滚动的手势起点）
-  m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40), p(2, 90, 140)] });
+  // 第二根手指落下（双指滚动的手势起点）——按"仅第二指是新增"建模
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40), p(2, 90, 140)], changed: [p(2, 90, 140)] });
   m.tick(50);
   assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 0).length, 1, '第二根手指不得再发左键 mousedown');
+  // 多指升级时必须把已发出的左键按下收尾（v2 语义）
+  assert.equal(m.events.filter((e) => e.type === 'mouseup' && e.button === 0).length, 1, '升级为多指时应补一次左键 mouseup');
   // 抬起第一根（还剩一根）
   m.fire('touchend', { target: m.canvas, points: [p(2, 90, 140)] });
   m.tick(50);
-  assert.equal(m.events.filter((e) => e.type === 'mouseup' && e.button === 0).length, 0, '还剩手指时不得释放');
   // 全部抬起
   m.fire('touchend', { target: m.canvas, points: [] });
   m.tick(50);
-  assert.equal(m.events.filter((e) => e.type === 'mouseup' && e.button === 0).length, 1, '全指抬起恰好一次左键 mouseup');
+  assert.equal(m.events.filter((e) => e.type === 'mouseup' && e.button === 0).length, 1, '全指抬起不得重复发左键 mouseup');
 });
 
 // ---------- 契约 5：合成鼠标事件必须打在 #GameCanvas 上（B1，当前预期失败）----------
@@ -320,6 +324,107 @@ test('⑭ 双指轻点应合成右键（button=2）；双指拖动应只发 whee
     assert.equal(rightDowns.length, 0, '双指拖动（滚动）不应产生右键');
     assert.ok(m.events.some((e) => e.type === 'wheel'), '双指拖动应产生 wheel');
   }
+});
+// ---------- 契约 15~19：v2 触摸状态机 ----------
+test('⑮ 多指升级必须收尾左键态（已发出→补 up；未发出→静默取消）', () => {
+  // A：左键 down 已发出
+  {
+    const m = loadMachine();
+    m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40)] });
+    m.tick(50);
+    assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 0).length, 1, '单指应先有左键 down');
+    m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40), p(2, 90, 140)], changed: [p(2, 90, 140)] });
+    m.tick(50);
+    const leftUps = m.events.filter((e) => e.type === 'mouseup' && e.button === 0);
+    assert.equal(leftUps.length, 1, '升级为多指应补一次左键 up');
+    m.fire('touchend', { target: m.canvas, points: [] });
+    m.tick(60);
+    const rightDowns = m.events.filter((e) => e.type === 'mousedown' && e.button === 2);
+    assert.equal(rightDowns.length, 1, '双指轻点仍应产生右键');
+    const upIdx = m.events.findIndex((e) => e.type === 'mouseup' && e.button === 0);
+    const rdIdx = m.events.findIndex((e) => e.type === 'mousedown' && e.button === 2);
+    assert.ok(upIdx < rdIdx, '左键 up 必须早于右键 down');
+  }
+  // B：左键 down 尚未发出（16ms 内落第二指）
+  {
+    const m = loadMachine();
+    m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40)] });
+    m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40), p(2, 90, 140)], changed: [p(2, 90, 140)] });
+    m.tick(60);
+    m.fire('touchend', { target: m.canvas, points: [] });
+    m.tick(60);
+    assert.equal(m.events.filter((e) => (e.type === 'mousedown' || e.type === 'mouseup') && e.button === 0).length, 0, '未满 16ms 时不得补发左键 down/up');
+    assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 2).length, 1, '仍应有右键');
+  }
+});
+
+test('⑯ 松手前的最后一条 move 必须先派发（不能丢）', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40)] });
+  m.tick(50);
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 80, 80)] });   // 位移超过 3px
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.tick(60);
+  const moves = m.events.filter((e) => e.type === 'mousemove');
+  const lastUp = m.events.map((e) => e.type).lastIndexOf('mouseup');
+  const lastMove = m.events.map((e) => e.type).lastIndexOf('mousemove');
+  assert.ok(moves.length >= 2, '应至少两条 move（起点 + 松手前补发），实际 ' + moves.length);
+  assert.ok(lastMove >= 0 && lastMove < lastUp, '最后一条 move 必须早于 mouseup');
+});
+
+test('⑰ 多指混合不得篡改手势归属', () => {
+  // A：第一指在画布，第二指落在面板上 ⇒ 仍按画布处理
+  {
+    const m = loadMachine();
+    m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40)] });
+    m.tick(50);
+    m.fire('touchstart', { target: m.panel, points: [p(1, 40, 40), p(2, 200, 200)], changed: [p(2, 200, 200)] });
+    m.tick(60);
+    m.fire('touchend', { target: m.panel, points: [] });
+    m.tick(60);
+    assert.ok(m.events.length > 0, '归属应保持为画布（仍有合成事件）');
+  }
+  // B：第一指在面板，第二指落在画布 ⇒ 整段放行（0 个合成事件）
+  {
+    const m = loadMachine();
+    m.fire('touchstart', { target: m.panel, points: [p(1, 200, 200)] });
+    m.tick(50);
+    m.fire('touchstart', { target: m.canvas, points: [p(1, 200, 200), p(2, 40, 40)], changed: [p(2, 40, 40)] });
+    m.tick(60);
+    m.fire('touchend', { target: m.canvas, points: [] });
+    m.tick(60);
+    assert.equal(m.events.length, 0, '面板手势整段放行，不应有任何合成事件（实际: ' + JSON.stringify(m.events) + '）');
+  }
+});
+
+test('⑱ 三指及以上：consume 但零合成事件', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40), p(2, 120, 40), p(3, 200, 40)] });
+  m.tick(60);
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 40, 90), p(2, 120, 90), p(3, 200, 90)] });
+  m.tick(60);
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.tick(60);
+  assert.equal(m.events.length, 0, '三指不得产生任何合成事件（实际: ' + JSON.stringify(m.events) + '）');
+});
+
+test('⑲ 快速连点：上一次的 mouseup 必须先于下一次 mousedown', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40)] });
+  m.tick(20);                                   // 第一跳 down 已发出
+  m.fire('touchend', { target: m.canvas, points: [] });   // up 进入 16ms 延迟队列
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 41, 41)] });  // 立刻下一跳
+  m.tick(80);
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.tick(80);
+  const seq = m.events.map((e) => e.type + (e.button === 0 || e.button === undefined ? '' : ':b' + e.button));
+  const downs = m.events.filter((e) => e.type === 'mousedown' && e.button === 0);
+  const ups = m.events.filter((e) => e.type === 'mouseup' && e.button === 0);
+  assert.equal(downs.length, 2, '两次点击应有两次左键 down（实际 ' + JSON.stringify(seq) + '）');
+  assert.equal(ups.length, 2, '两次点击应有两次左键 up');
+  const firstUp = m.events.findIndex((e) => e.type === 'mouseup' && e.button === 0);
+  const secondDown = m.events.map((e) => e.type + (e.button || 0)).lastIndexOf('mousedown0');
+  assert.ok(firstUp < secondDown, '第一次 up 必须早于第二次 down（实际 ' + JSON.stringify(seq) + '）');
 });
 // ---------- 契约 7：touch-action 兜底样式必须被注入（幂等由 getElementById 保证）----------
 test('⑦ 必须给游戏容器注入 touch-action:none 兜底样式', () => {

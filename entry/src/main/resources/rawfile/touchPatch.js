@@ -127,6 +127,12 @@ var _lastTouch = null;       // 最近一次触摸对象（用于补发 mouseup 
 //   · 否则 ⇒ 解析成 canvas（见 eventTarget），本次手势所有合成事件都打到它
 var _gestureTarget = null;
 
+// 双指轻点 → 右键（三指在手机上常被系统手势抢走，且很难同步按下）
+var _twoFingerTap = null;
+var TWO_TAP_MAX_MOVE = 12;   // 双指中点位移超过它就算滚动，不算轻点
+var _firstTouchAt = 0;       // 第一根手指落下的时间戳（判定“双指是否同时按下”）
+var TWO_TAP_MAX_STAGGER = 160;   // 两指落下间隔超过它就当“先后两次单指”，不判右键
+
 /** 结束一次按下：必要时**补发 mousedown**（保证轻点也算点击），再发 mouseup */
 function releasePress(reason, delayMs) {
     // 本次手势到此为止：归属复位（up 用的是已经复制走的 _pressedTarget，不受影响）
@@ -171,6 +177,7 @@ function releasePress(reason, delayMs) {
 }
 
 function createMouseEvent(type, touch, button) {
+    var btn = button || 0;
     return new MouseEvent(type, {
         bubbles: true,
         cancelable: true,
@@ -179,7 +186,9 @@ function createMouseEvent(type, touch, button) {
         screenY: touch.screenY,
         clientX: touch.clientX,
         clientY: touch.clientY,
-        button: button || 0,
+        button: btn,
+        // 补 buttons 位掩码：move 为 0，右键 2，其余按 1（部分引擎/插件会读这个字段）
+        buttons: type === "mousemove" ? 0 : (btn === 2 ? 2 : 1),
         ctrlKey: false,
         altKey: false,
         shiftKey: false,
@@ -196,6 +205,7 @@ document.addEventListener("touchstart", function(event) {
     //    ⇒ 表现为"手感变钝、点不动"。这里修掉这个回归。
     var isFirstFinger = (event.touches.length === 1);
     if (isFirstFinger) {
+        _firstTouchAt = (typeof Date !== "undefined" && Date.now) ? Date.now() : 0;
         // 自愈：上一次按下若没正常抬起（touchcancel / 拖到 GP 面板松手 / 极短点击），
         // 先补发一次 mouseup，再开始这次触摸 —— 用户不必重启应用。
         releasePress('新的 touchstart 到来时仍有残留按下态', 0);
@@ -213,6 +223,7 @@ document.addEventListener("touchstart", function(event) {
     _gestureTarget = gestureTarget;
 
     if (event.touches.length === 3) {
+        _twoFingerTap = null;   // 三指接管，别再判双指轻点
         var downEv = createMouseEvent("mousedown", touch, 2);
         var upEv = createMouseEvent("mouseup", touch, 2);
         setTimeout(function() { gestureTarget.dispatchEvent(downEv); }, DELAY_TIME);
@@ -222,6 +233,21 @@ document.addEventListener("touchstart", function(event) {
     if (event.touches.length === 2) {
         var t1 = event.touches[0], t2 = event.touches[1];
         _lastYScroll = (t1.clientY + t2.clientY) / 2;
+        // 双指轻点 = 右键（比三指可靠：系统会抢三指手势，且三指很难同步按下）
+        // 只有"两指几乎同时落下"才算；先后两次单指（间隔 > 160ms）不判右键，避免误触。
+        var _now2 = (typeof Date !== "undefined" && Date.now) ? Date.now() : 0;
+        var _sameTime = (!_now2 || !_firstTouchAt) ? true : (_now2 - _firstTouchAt <= TWO_TAP_MAX_STAGGER);
+        _twoFingerTap = _sameTime ? {
+            x: (t1.clientX + t2.clientX) / 2,
+            y: (t1.clientY + t2.clientY) / 2,
+            moved: false
+        } : null;
+        // 第二指落下时取消"尚未派发"的左键按下，避免二指手势先污染游戏（例如误选卡牌）
+        if (_pressTimer !== -1) {
+            clearTimeout(_pressTimer);
+            _pressTimer = -1;
+            _pressedTarget = null;
+        }
     }
 
     // 首次 MOVE 无条件分发（光标定位到触摸点）
@@ -313,6 +339,16 @@ document.addEventListener("touchmove", function(event) {
         _lastYScroll = currentY;
     }
 
+    // 双指轻点判定：中点位移超过阈值就算滚动（后续发 wheel），不再算右键
+    if (_twoFingerTap && event.touches.length === 2) {
+        var m1 = event.touches[0], m2 = event.touches[1];
+        var mx = (m1.clientX + m2.clientX) / 2;
+        var my = (m1.clientY + m2.clientY) / 2;
+        var ddx = mx - _twoFingerTap.x, ddy = my - _twoFingerTap.y;
+        if (ddx * ddx + ddy * ddy > TWO_TAP_MAX_MOVE * TWO_TAP_MAX_MOVE) {
+            _twoFingerTap.moved = true;
+        }
+    }
     // MOVE：阈值过滤（少发）＋ 按帧合并（同帧只发最后一个点）
     var dx = touch.clientX - _lastX;
     var dy = touch.clientY - _lastY;
@@ -338,6 +374,18 @@ document.addEventListener("touchend", function(event) {
     // 多指手势里"抬起一根"不等于结束按下：等所有手指都离开再释放，
     // 否则一次双指手势会中途丢掉 mouseup（上一版的另一个回归）。
     if (event.touches.length === 0) {
+        // 双指轻点（未滚动）→ 合成右键：先 move 定位，再 down/up（button=2）
+        if (_twoFingerTap && !_twoFingerTap.moved && _gestureTarget) {
+            var rf = { clientX: _twoFingerTap.x, clientY: _twoFingerTap.y, screenX: _twoFingerTap.x, screenY: _twoFingerTap.y };
+            try {
+                _gestureTarget.dispatchEvent(createMouseEvent("mousemove", rf, 0));
+                _gestureTarget.dispatchEvent(createMouseEvent("mousedown", rf, 2));
+                _gestureTarget.dispatchEvent(createMouseEvent("mouseup", rf, 2));
+            } catch (e) {
+                console.error('[TouchPatch] 双指右键派发失败: ' + (e && e.message ? e.message : String(e)));
+            }
+        }
+        _twoFingerTap = null;
         _lastYScroll = null;
         releasePress(null, DELAY_TIME);   // 保持原有的 16ms 延迟，行为与改动前一致
     }

@@ -27,7 +27,7 @@ function makeTarget(name, id, classes) {
     dispatched: [],
     dispatchEvent(ev) {
       el.dispatched.push(ev.type);
-      rec.events.push({ type: ev.type, to: name });
+      rec.events.push({ type: ev.type, to: name, button: ev.button });
       return true;
     },
   };
@@ -208,15 +208,15 @@ test('④ 第二根手指落下不得再发 mousedown，全指抬起只发一次
   // 第二根手指落下（双指滚动的手势起点）
   m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40), p(2, 90, 140)] });
   m.tick(50);
-  assert.equal(typesOf(m.events).filter((x) => x === 'mousedown').length, 1, '第二根手指不得再发 mousedown');
+  assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 0).length, 1, '第二根手指不得再发左键 mousedown');
   // 抬起第一根（还剩一根）
   m.fire('touchend', { target: m.canvas, points: [p(2, 90, 140)] });
   m.tick(50);
-  assert.equal(typesOf(m.events).filter((x) => x === 'mouseup').length, 0, '还剩手指时不得释放');
+  assert.equal(m.events.filter((e) => e.type === 'mouseup' && e.button === 0).length, 0, '还剩手指时不得释放');
   // 全部抬起
   m.fire('touchend', { target: m.canvas, points: [] });
   m.tick(50);
-  assert.equal(typesOf(m.events).filter((x) => x === 'mouseup').length, 1, '全指抬起恰好一次 mouseup');
+  assert.equal(m.events.filter((e) => e.type === 'mouseup' && e.button === 0).length, 1, '全指抬起恰好一次左键 mouseup');
 });
 
 // ---------- 契约 5：合成鼠标事件必须打在 #GameCanvas 上（B1，当前预期失败）----------
@@ -293,6 +293,32 @@ test('⑬ position:fixed 的可交互浮层必须放行（pointer-events:none �
     m.fire('touchstart', { target: el, points: [p(1, 50, 50)] });
     m.tick(60);
     assert.ok(m.events.length > 0, 'pointer-events:none 的装饰层不应放行（应翻译成游戏点击）');
+  }
+});
+// ---------- 契约 14：双指轻点 = 右键（滚动不算） ----------
+test('⑭ 双指轻点应合成右键（button=2）；双指拖动应只发 wheel', () => {
+  {
+    const m = loadMachine();
+    m.fire('touchstart', { target: m.canvas, points: [p(1, 100, 100), p(2, 140, 100)] });
+    m.tick(60);
+    m.fire('touchend', { target: m.canvas, points: [] });
+    m.tick(60);
+    const downs = m.events.filter((e) => e.type === 'mousedown' && e.button === 2);
+    const ups = m.events.filter((e) => e.type === 'mouseup' && e.button === 2);
+    assert.equal(downs.length, 1, '双指轻点应恰好一次右键 mousedown（实际: ' + JSON.stringify(m.events) + '）');
+    assert.equal(ups.length, 1, '双指轻点应恰好一次右键 mouseup');
+  }
+  {
+    const m = loadMachine();
+    m.fire('touchstart', { target: m.canvas, points: [p(1, 100, 100), p(2, 140, 100)] });
+    m.tick(60);
+    m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 160), p(2, 140, 160)] });
+    m.tick(60);
+    m.fire('touchend', { target: m.canvas, points: [] });
+    m.tick(60);
+    const rightDowns = m.events.filter((e) => e.type === 'mousedown' && e.button === 2);
+    assert.equal(rightDowns.length, 0, '双指拖动（滚动）不应产生右键');
+    assert.ok(m.events.some((e) => e.type === 'wheel'), '双指拖动应产生 wheel');
   }
 });
 // ---------- 契约 7：touch-action 兜底样式必须被注入（幂等由 getElementById 保证）----------

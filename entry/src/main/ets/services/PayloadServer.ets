@@ -20,7 +20,7 @@
 export const PAYLOAD_DIR: string = 'game/';
 
 /** 留在 rawfile 根、由壳层自己提供的文件：不补负载前缀 */
-const SHELL_ROOT_FILES: string[] = ['touchPatch.js'];
+const SHELL_ROOT_FILES: string[] = ['touchPatch.js', 'storageBridge.js', 'perfHooks.js'];
 
 /**
  * 文件后缀 → MIME。

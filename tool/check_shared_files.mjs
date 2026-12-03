@@ -34,7 +34,9 @@ if (!fs.existsSync(other)) {
 //    那下面是 gitignore 的游戏负载（几千个文件），两边本来就可能不同，会刷一堆假警报。
 const TARGETS = [
   'entry/src/main/ets',                                   // 壳层源码
-  'entry/src/main/resources/rawfile/touchPatch.js',       // 注入脚本（纳入 Git）
+  'entry/src/main/resources/rawfile/touchPatch.js',     // 触摸翻译（纳入 Git）
+  'entry/src/main/resources/rawfile/storageBridge.js',   // A1 镜像 + A6 导入导出
+  'entry/src/main/resources/rawfile/perfHooks.js',       // 渲染档位 / hp 降频
   'entry/src/main/resources/base/element/color.json',     // 颜色资源（分层参数）
   'entry/src/main/resources/dark/element/color.json',
   'tool',                                                 // 自检脚本

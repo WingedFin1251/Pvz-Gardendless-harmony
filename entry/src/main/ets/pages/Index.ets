@@ -59,7 +59,12 @@ const HIGH_REFRESH_MIN: number = 60;
 // 负载放在 rawfile/<PAYLOAD_DIR> 下；前缀规则、LRU 缓存与 MIME 都由 services/PayloadServer.ets
 // 统一负责（单一真相点：想改名只改那里的常量 + .gitignore 一行）。
 // 触摸/性能补丁的源文件（留在 rawfile 根，由壳层读入后注入页面，不再依赖 HTML 引用）
+// 注入脚本拆成三个职责文件（同一 document-start 脚本内按序拼接）：
+//   storageBridge.js（A1 镜像 + A6 导入导出）→ perfHooks.js（渲染档位/降频）→ touchPatch.js（触摸翻译）
+// 顺序敏感：A6 的同步导入调用在整条脚本**末尾**，必须晚于 setItem 钩子安装。
 const TOUCH_PATCH_RAWFILE: string = 'touchPatch.js';
+const STORAGE_BRIDGE_RAWFILE: string = 'storageBridge.js';
+const PERF_HOOKS_RAWFILE: string = 'perfHooks.js';
 
 
 @Entry
@@ -197,10 +202,22 @@ struct CocosJSApp {
     }
 
     try {
-      const bytes = context.resourceManager.getRawFileContentSync(TOUCH_PATCH_RAWFILE);
-      const touchPatch = util.TextDecoder.create('utf-8').decodeToString(bytes);
+      const readScript = (name: string): string => {
+        try {
+          const bytes = context.resourceManager.getRawFileContentSync(name);
+          return util.TextDecoder.create('utf-8').decodeToString(bytes);
+        } catch (readErr) {
+          const e = readErr as BusinessError;
+          console.error(`读取注入脚本片段 ${name} 失败: code=${e.code}, message=${e.message}`);
+          return '';
+        }
+      };
+      const storageBridge = readScript(STORAGE_BRIDGE_RAWFILE);
+      const perfHooks = readScript(PERF_HOOKS_RAWFILE);
+      const touchPatch = readScript(TOUCH_PATCH_RAWFILE);
       if (touchPatch.length > 0) {
-        this.injectedBaseScript = GPNEXT_SHIM + '\n;\n' + touchPatch;
+        // 顺序：shim → storage（setItem 钩子先就位）→ perf（早于引擎建 canvas）→ touch
+        this.injectedBaseScript = GPNEXT_SHIM + '\n;\n' + storageBridge + '\n;\n' + perfHooks + '\n;\n' + touchPatch;
         let injected: string = this.injectedBaseScript;
         if (this.pendingImportJson.length > 0) {
           // 在整条注入脚本的**最末尾**同步调用：此时 touchPatch 已执行完（setItem 钩子已装好），
@@ -210,7 +227,7 @@ struct CocosJSApp {
         }
         this.injectedScript = injected;
         this.injectedScriptReady = true;   // 闸门打开：此后才允许创建 Web
-        console.info(`注入脚本就绪: shim ${GPNEXT_SHIM.length} B + touchPatch ${touchPatch.length} B`);
+        console.info(`注入脚本就绪: shim ${GPNEXT_SHIM.length} B + storage ${storageBridge.length} B + perf ${perfHooks.length} B + touch ${touchPatch.length} B`);
       } else {
         console.error('touchPatch.js 内容为空，仅注入 shim');
         this.injectedScriptReady = true;   // 仍然放行：至少能用只有 shim 的脚本启动

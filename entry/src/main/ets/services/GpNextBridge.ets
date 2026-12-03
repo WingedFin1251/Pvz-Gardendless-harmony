@@ -1735,11 +1735,29 @@ export class GpNextBridge {
     }
   }
 
+  /**
+   * 性能页"架构"一行：deviceInfo.abiList 是 ABI 列表（如 "arm64-v8a,armeabi-v7a"），
+   * 直接展示会是一串 ABI 名；这里取首项并归一为 CPU 架构名。
+   */
+  private normalizeArch(abiList: string): string {
+    const first: string = (abiList || '').split(',')[0].trim();
+    if (first.length === 0) {
+      return 'unknown';
+    }
+    if (first === 'arm64-v8a') {
+      return 'arm64';
+    }
+    if (first === 'armeabi-v7a' || first === 'armeabi') {
+      return 'arm';
+    }
+    return first;
+  }
+
   private nativeSnapshot(): GpNextNativeSnapshot {
     const os: GpNextSnapshotOs = {
       name: deviceInfo.osFullName,
       longVersion: deviceInfo.osFullName,
-      arch: deviceInfo.abiList
+      arch: this.normalizeArch(deviceInfo.abiList)
     };
     const app: GpNextSnapshotApp = { version: this.appVersion() };
     const proc: GpNextSnapshotProcess = {

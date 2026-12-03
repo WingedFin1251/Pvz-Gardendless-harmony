@@ -22,6 +22,20 @@ export const GPNEXT_SHIM: string = `(function () {
   'use strict';
   if (window.__gpNextNativeReady) { return; }
 
+// A14：ArkWeb 把 navigator.platform 报成 "Linux x86_64"（与实际设备无关），
+// 性能页"平台"一行因此显示错误。这里只覆盖 platform（不动 userAgent），
+// 让页面按 HarmonyOS 识别；Cocos 的引擎平台判定走 UA，不受影响。
+(function () {
+    try {
+        if (typeof navigator === 'object' && navigator) {
+            Object.defineProperty(navigator, 'platform', {
+                configurable: true,
+                get: function () { return 'HarmonyOS'; }
+            });
+        }
+    } catch (e) { /* ignore */ }
+})();
+
   // A7：0.16.15 起负载主启动流程会调 ElectronAPI.window() → window.electronAPI.window()。
   // 但该负载在非 Electron 环境只补了 7 个 electronAPI 方法（音乐包 / 说明窗口），没有 window()，
   // 于是启动时抛 "TypeError: n.window is not a function" ⇒ 后面的 loadScene("splashScene")

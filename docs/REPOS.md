@@ -32,7 +32,7 @@ lite 与 gpnext 逐文件比对后，**只有 6 个文件不同**，全部属于
 | `build-profile.json5` | 各自的签名 profile（按包名绑定） |
 
 **除此之外的一切都应保持一致**：壳层源码（`entry/src/main/ets/**`）、其余文档、
-`.gitignore`、以及 `rawfile/touchPatch.js`。游戏负载 `rawfile/game/` 不纳入 Git，也不参与同步。
+`.gitignore`、以及 `rawfile/` 下的三个注入脚本（`touchPatch.js` / `storageBridge.js` / `perfHooks.js`）。游戏负载 `rawfile/game/` 不纳入 Git，也不参与同步。
 
 ---
 

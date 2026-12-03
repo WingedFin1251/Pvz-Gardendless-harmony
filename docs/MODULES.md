@@ -457,7 +457,19 @@ hdc -t <设备> file recv `
 2. `hdc shell "aa force-stop <bundle>"` 杀掉应用
 3. 重开 → 打开面板：仍显示「**不限**」⇒ DOM Storage 持久化正常；回到「60」⇒ 网页存储被清过
 
-## touchPatch.js 的触摸翻译与"按下态"安全
+## 注入脚本（2026-12 起拆成三个文件）
+
+| 文件 | 职责 | 注入顺序 |
+| :--- | :--- | :--- |
+| `rawfile/storageBridge.js` | A1 自动镜像（`localStorage` → Preferences）+ A6 手动导入导出 | 2 |
+| `rawfile/perfHooks.js` | 渲染档位（DPR / MSAA / 帧率上限）+ `hp-overlay` 定时器降频（默认全关）| 3 |
+| `rawfile/touchPatch.js` | 触摸→合成鼠标事件、GP 面板/模组浮层放行、`touch-action` 兜底 | 4 |
+
+`GPNEXT_SHIM` 永远第 1 位；四段**拼成同一条**注入脚本（`javaScriptOnDocumentStart` 对多条
+`ScriptItem` 按**字典序**而非数组序执行，拆条会打乱顺序）。每个文件各自包 IIFE + `'use strict'`。
+拆分前它们同在一个 `touchPatch.js`（846 行）里，约 25 个全局变量裸露在页面作用域。
+
+---## touchPatch.js 的触摸翻译与"按下态"安全
 
 `rawfile/touchPatch.js` 把 touch 事件翻译成合成鼠标事件交给 Cocos（游戏按鼠标输入编写）。要点：
 

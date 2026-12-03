@@ -60,7 +60,7 @@
 
 | 位置 | 纳入 Git | 说明 |
 |:---|:---|:---|
-| `rawfile/touchPatch.js` | ✅ | 触摸 / GP-Next 面板补丁；由壳层读入后在 document-start 注入页面 |
+| `rawfile/touchPatch.js` | ✅ | 触摸翻译 + GP-Next/模组浮层放行（与 `storageBridge.js`、`perfHooks.js` 拼成同一条注入脚本）|
 | `rawfile/game/` | ❌ | **游戏负载整目录**（本分支约 1.25 GB）：`index.html`、`assets/`、`cocos-js/`、`src/`、`application.js`、`index.js`、`style.css` |
 
 **更新负载 = 替换 `rawfile/game/` 目录**，不需要改 `index.html`，也不需要重新注入 `touchPatch.js`
@@ -221,7 +221,7 @@ Gardendless-gpnext/
 │   │   └── resources/
 │   │       ├── base/               # 图标、颜色、字符串、profile
 │   │       ├── dark/               # 深色模式资源
-│   │       └── rawfile/            # touchPatch.js（壳层，纳入 Git）+ game/（负载，不纳入 Git）
+│   │       └── rawfile/            # 三个注入脚本（壳层，纳入 Git）+ game/（负载，不纳入 Git）
 │   ├── src/ohosTest/               # 仪器化测试
 │   ├── src/test/                   # 本地单元测试
 │   └── build-profile.json5         # 模块构建配置（含发布混淆开关）

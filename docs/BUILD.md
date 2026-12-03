@@ -152,7 +152,7 @@ hdc install entry/build/default/outputs/default/entry-default-signed.hap
 
 ```
 entry/src/main/resources/rawfile/
-├── touchPatch.js          # 壳层补丁（纳入 Git）；由壳层读入后在 document-start 注入页面
+├── touchPatch.js          # 触摸翻译 + 浮层放行（纳入 Git）
 └── game/                  # 游戏负载（不纳入 Git）—— 更新时整目录替换
     ├── index.html         # 负载自带的入口页（原样保留，不要手改）
     ├── application.js / index.js / style.css / tmpPatch.js …

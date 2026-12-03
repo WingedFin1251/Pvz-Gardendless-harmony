@@ -51,3 +51,9 @@ desktop.ini
 # 真机性能采集导出（DevEco Profiler / 华为性能分析）：单次数百 MB，
 # 且 dubai.db 含整机遥测（其它应用包名等），不纳入版本管理
 /testing data/
+
+# 证书/密钥类补充（p12/cer/p7b/jks 已在上方覆盖）
+*.pem
+*.der
+# 数据库（含整机遥测的 dubai.db 等）
+*.db

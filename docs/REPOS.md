@@ -45,11 +45,7 @@ lite 与 gpnext 逐文件比对后，**只有 6 个文件不同**，全部属于
 git -C <gpnext> remote add lite <lite 仓库路径>
 git -C <gpnext> fetch lite
 
-# 每次同步
-git -C <gpnext> checkout lite/main -- \
-  entry/src/main/ets .gitignore \
-  docs/MODULES.md docs/ASPECT_RATIO.md docs/ARCHITECTURE.md docs/REPOS.md docs/perf/WEBVIEW_PERF.md \
-  entry/src/main/resources/rawfile/touchPatch.js
+# 2026-12 起远端只保留 main 一条分支（lite 分支已移除）；不再需要跨仓同步
 ```
 
 > ⚠️ **不要**整体 `checkout` 仓库根目录或整个 `docs/`——那会覆盖 `README.md` 与

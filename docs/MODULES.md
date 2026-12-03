@@ -56,7 +56,7 @@ await mainWindow.maximize(window.MaximizePresentation.EXIT_IMMERSIVE); // 最大
 | 常量 | `MIN_ASPECT_W/H = 3/2`、`MAX_ASPECT_W/H = 171/90`，交叉相乘判定避免浮点误差 |
 | 容器尺寸 | `onAreaChange` 实测（小窗 / 分屏 / 2in1 均正确），`parseVp` 兜底带单位字符串 |
 | 布局 | Web 用 `.width/.height/.position()` 居中；四周黑边由根 `Stack` 的黑色背景提供 |
-| 详细说明 | 见 `docs/ASPECT_RATIO.md` |
+| 详细说明 | 工作区内部记录（未入库）|
 
 ### 资源拦截 (`onInterceptRequest`)
 
@@ -510,7 +510,7 @@ hdc -t <设备> file recv `
 连同 `PayloadServer` 里的"同步整文件读 + 回填缓存"路径、`Index.ets` 的 `readRawfileBytes` 与
 `[payload-cache]` 统计打点、`EntryAbility.onMemoryLevel` 里的 `clearCache()`。
 
-原因（真机 A/B 实测，交替 6 轮、A/B 各 3 次；完整数据见 `docs/perf/RESOURCE_CACHE_AB.md`）：
+原因（真机 A/B 实测，交替 6 轮、A/B 各 3 次；完整数据见工作区内部记录）：
 
 | 指标 | 有缓存 | 无缓存（`$rawfile` 直传） | 结论 |
 | :--- | ---: | ---: | :--- |

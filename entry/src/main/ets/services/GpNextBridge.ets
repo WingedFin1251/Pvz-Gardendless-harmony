@@ -4,6 +4,7 @@ import { zlib } from '@kit.BasicServicesKit';
 import { util, process } from '@kit.ArkTS';
 import { common, bundleManager } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { NativePerf, NativePerfSample } from './NativePerf';
 
 /**
  * GP-Next 原生桥：把网页侧的 Tauri 命令落到应用私有目录。
@@ -171,11 +172,13 @@ interface GpNextSnapshotApp {
 interface GpNextSnapshotProcess {
   pid: number;
   cpuStatus: string;
+  cpuUsage: number | null;
   memoryBytes: number | null;
 }
 
 interface GpNextSnapshotSystem {
   cpuStatus: string;
+  cpuUsage: number | null;
   usedMemoryBytes: number | null;
   totalMemoryBytes: number | null;
 }
@@ -447,7 +450,6 @@ export class GpNextBridge {
       // 日志失败不影响业务
     }
   }
-
   /** 返回值统一为 JSON 片段，交给 invoke 拼装（避免 ArkTS 里 Object 与原始类型互转的麻烦） */
   /**
    * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
@@ -845,6 +847,7 @@ export class GpNextBridge {
       case 'get_native_performance_snapshot':
         // 性能页的"原生指标"块：只填确实拿得到的（OS/架构/应用版本/PID/进程 RSS），
         // CPU 与系统内存 HarmonyOS 不给普通应用接口，显式标 unavailable。
+        NativePerf.touch();
         return JSON.stringify(this.nativeSnapshot());
 
       default:
@@ -1754,6 +1757,10 @@ export class GpNextBridge {
   }
 
   private nativeSnapshot(): GpNextNativeSnapshot {
+    // 采样在 taskpool 里做（见 NativePerf），这里只读缓存、不做 IPC
+    const sample: NativePerfSample | null = NativePerf.read();
+    const hasCpu: boolean = NativePerf.hasValidCpu();
+    const sampleOk: boolean = sample !== null && sample.ok;
     const os: GpNextSnapshotOs = {
       name: deviceInfo.osFullName,
       longVersion: deviceInfo.osFullName,
@@ -1762,13 +1769,15 @@ export class GpNextBridge {
     const app: GpNextSnapshotApp = { version: this.appVersion() };
     const proc: GpNextSnapshotProcess = {
       pid: process.pid,
-      cpuStatus: 'unavailable',
-      memoryBytes: this.processMemoryBytes()
+      cpuUsage: hasCpu && sample !== null ? sample.cpu * 100 : null,
+      cpuStatus: hasCpu ? 'available' : 'warming',
+      memoryBytes: sampleOk && sample !== null ? sample.pssKb * 1024 : null
     };
     const system: GpNextSnapshotSystem = {
-      cpuStatus: 'unavailable',
-      usedMemoryBytes: null,
-      totalMemoryBytes: null
+      cpuUsage: hasCpu && sample !== null ? sample.sysCpu * 100 : null,
+      cpuStatus: hasCpu ? 'available' : 'warming',
+      usedMemoryBytes: sampleOk && sample !== null ? (sample.totalKb - sample.availKb) * 1024 : null,
+      totalMemoryBytes: sampleOk && sample !== null ? sample.totalKb * 1024 : null
     };
     const snapshot: GpNextNativeSnapshot = {
       source: 'harmonyos/arkts',

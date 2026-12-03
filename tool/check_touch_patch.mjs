@@ -299,7 +299,40 @@ test('⑬ position:fixed 的可交互浮层必须放行（pointer-events:none �
     assert.ok(m.events.length > 0, 'pointer-events:none 的装饰层不应放行（应翻译成游戏点击）');
   }
 });
-// ---------- 契约 14：双指轻点 = 右键（滚动不算） ----------
+// ---------- 契约 20：画布容器即使 position:fixed 也必须按游戏输入处理（配置表短路）----------
+test('⑳ 画布容器 fixed 时仍翻译，不得被放行规则误伤', () => {
+  const m = loadMachine();
+  m.canvas._cs = { position: 'fixed', pointerEvents: 'auto', display: 'block' };
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 60, 60)] });
+  m.tick(60);
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.tick(60);
+  assert.ok(m.events.length > 0, '画布自身必须短路为游戏输入（实际 0 个合成事件）');
+  assert.ok(m.events.some((e) => e.type === 'mousedown' && e.button === 0), '应产生左键 down');
+});
+test('㉑ 输入类元素放行；普通 static div 必须翻译', () => {
+  {
+    const m = loadMachine();
+    const el = makeTarget('input-el', 'login-input');
+    el.tagName = 'INPUT';
+    el.parentElement = m.body;
+    m.fire('touchstart', { target: el, points: [p(1, 30, 30)] });
+    m.tick(60);
+    m.fire('touchend', { target: el, points: [] });
+    m.tick(60);
+    assert.equal(m.events.length, 0, 'INPUT 上的触摸必须原样放行');
+  }
+  {
+    const m = loadMachine();
+    const el = makeTarget('plain-div', 'plain');
+    el.parentElement = m.body;
+    m.fire('touchstart', { target: el, points: [p(1, 30, 30)] });
+    m.tick(60);
+    m.fire('touchend', { target: el, points: [] });
+    m.tick(60);
+    assert.ok(m.events.length > 0, '普通 static div 应被翻译成游戏事件');
+  }
+});// ---------- 契约 14：双指轻点 = 右键（滚动不算） ----------
 test('⑭ 双指轻点应合成右键（button=2）；双指拖动应只发 wheel', () => {
   {
     const m = loadMachine();

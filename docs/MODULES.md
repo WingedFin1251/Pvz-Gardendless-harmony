@@ -336,7 +336,7 @@ vote.start();
 - 注意 `getPlayer()` 结尾会执行 `time = Date.now(); savePP()` ⇒ **每次进游戏都会重写一次存档**
 - 健壮性提醒：`getSettings()` **没有 try/catch**，若 `PvZ2_Settings` 里的 JSON 非法会直接抛异常
 
-### 壳层侧：`touchPatch.js` 的**硬编码白名单**（桥在这里，不在负载里）
+### 壳层侧：`touchPatch.js` 的**声明式放行表**（`PASS_THROUGH_RULES`，桥在这里，不在负载里）
 
 `rawfile/touchPatch.js`（经 `.javaScriptOnDocumentStart` 注入，早于页面一切脚本）：
 
@@ -471,7 +471,7 @@ hdc -t <设备> file recv `
 
 ---## touchPatch.js 的触摸翻译与"按下态"安全
 
-`rawfile/touchPatch.js` 把 touch 事件翻译成合成鼠标事件交给 Cocos（游戏按鼠标输入编写）。要点：
+`rawfile/touchPatch.js` 把 touch 事件翻译成合成鼠标事件交给 Cocos（游戏按鼠标输入编写）。放行判定集中在文件顶部的 `PASS_THROUGH_RULES` 配置表（加新模组只改表）。要点：
 
 - 监听必须带 `{ capture: true, passive: false }`（否则 `preventDefault()` 失效并每次触摸打一条 Error 日志）。
 - **按下/抬起必须严格配对**：`mousedown` 延迟 16ms 派发，因此必须维护"当前按下的目标"，

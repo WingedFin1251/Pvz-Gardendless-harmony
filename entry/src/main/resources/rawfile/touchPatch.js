@@ -48,43 +48,80 @@ function eventTarget(hitTarget) {
  *   · 表单控件（INPUT/TEXTAREA/SELECT/contenteditable）—— 需要系统原生软键盘与选择行为。
  * 判定沿祖先链向上找，命中任一即放行。
  */
+// ==================== 放行规则（声明式） ====================
+// 命中任一条 ⇒ 本次手势整段交给 DOM；否则翻译成游戏鼠标事件。
+// ⚠️ 以后兼容新模组**只改这张表**，不要动下面的遍历逻辑。
+var PASS_THROUGH_RULES = {
+    // 模态对话框（页面最上层）：页面里出现任意 <dialog open> 就整页放行
+    modalSelector: 'dialog[open]',
+    // 画布/容器自身永远算"游戏输入"（即使被设成 position:fixed，也绝不能放行）
+    gameInputIds: { 'GameCanvas': true, 'GameDiv': true, 'Cocos3dGameContainer': true },
+    // 明确放行的 id（壳层自己的面板）
+    allowIds: { 'gp-overlay': true, 'ge-toast-wrap': true },
+    // 兼容命名：GE Plus 系列自建浮层（推荐模组改用 data-gp-ui 属性）
+    allowIdPrefixes: ['ge-plus-', 'gep-'],
+    // class 契约（壳层面板状态类）
+    allowClasses: ['gp-open', 'gp-f1-hint', 'gp-recovery-screen'],
+    // 属性契约（第三方模组的显式标记）
+    allowAttrs: ['data-gp-ui', 'data-gep-ui'],
+    // 输入类元素（需要系统键盘/输入法）
+    allowTags: { 'INPUT': true, 'TEXTAREA': true, 'SELECT': true },
+    allowEditable: true,
+    // 通用规则：固定定位且可交互（模组自建 HUD/胶囊/面板基本都是 position:fixed）
+    allowFixedInteractive: true
+};
+
+function hasAnyPrefix(value, prefixes) {
+    if (!value) { return false; }
+    for (var i = 0; i < prefixes.length; i++) {
+        if (value.indexOf(prefixes[i]) === 0) { return true; }
+    }
+    return false;
+}
+
+function hasAnyClass(classList, names) {
+    for (var i = 0; i < names.length; i++) {
+        if (classList.contains(names[i])) { return true; }
+    }
+    return false;
+}
+
+function hasAnyAttr(el, names) {
+    for (var i = 0; i < names.length; i++) {
+        if (el.hasAttribute(names[i])) { return true; }
+    }
+    return false;
+}
+
 function isGpPanelElement(target) {
-    // A8：负载自己用 <dialog>.showModal() 弹的窗口（更新说明 / 音乐包 / Github 关卡窗口）
-    // 会盖在页面最上层，属于"模态 UI"：此时触摸必须交给 DOM，不能再翻译成游戏点击 ——
-    // 否则框里的关闭按钮点不动（实测：0.16.15 的更新内容提示框关不掉，只能退出重启）。
-    if (typeof document.querySelector === 'function' && document.querySelector('dialog[open]')) {
+    var rules = PASS_THROUGH_RULES;
+    // A8：负载用 <dialog>.showModal() 弹的窗口（更新说明 / 音乐包 / Github 关卡）必须交给 DOM，
+    // 否则框里的关闭按钮点不动。
+    if (rules.modalSelector && typeof document.querySelector === 'function' &&
+        document.querySelector(rules.modalSelector)) {
         return true;
     }
     var el = target;
     while (el && el !== document.body) {
-        // 画布/容器自身永远算"游戏输入"，即使被设成 position:fixed 也不能放行
-        if (el === getGameCanvas() || el.id === 'GameDiv' || el.id === 'Cocos3dGameContainer') {
+        var elId = typeof el.id === 'string' ? el.id : '';
+        // ① 画布/容器：永远按游戏输入处理（先于一切放行规则）
+        if (rules.gameInputIds[elId] || el === getGameCanvas()) {
             return false;
         }
-        if (el.id === 'gp-overlay' || el.id === 'ge-toast-wrap') {
+        // ② id / 前缀
+        if (elId && (rules.allowIds[elId] || hasAnyPrefix(elId, rules.allowIdPrefixes))) {
             return true;
         }
-        if (el.classList && (el.classList.contains('gp-open') ||
-            el.classList.contains('gp-f1-hint') ||
-            el.classList.contains('gp-recovery-screen'))) {
+        // ③ class 契约
+        if (el.classList && hasAnyClass(el.classList, rules.allowClasses)) {
             return true;
         }
-        // 第三方模组的浮层 UI（GE Plus 的胶囊 #ge-plus-fab、面板 #ge-plus-probe-hud 等）。
-        // 这些元素自带 touchstart/touchend/click 监听；一旦被"翻译成游戏点击"，它们的监听永远收不到事件
-        // ⇒ 表现为"胶囊点不动"。两条契约：
-        //   ① 显式标记：元素（或祖先）带 data-gp-ui / data-gep-ui 属性；
-        //   ② 兼容已知命名：id 以 ge-plus- / gep- 开头（GE Plus 系列）。
-        if (typeof el.hasAttribute === 'function' &&
-            (el.hasAttribute('data-gp-ui') || el.hasAttribute('data-gep-ui'))) {
+        // ④ 属性契约（模组显式标记，推荐方式）
+        if (typeof el.hasAttribute === 'function' && hasAnyAttr(el, rules.allowAttrs)) {
             return true;
         }
-        var elId = typeof el.id === 'string' ? el.id : '';
-        if (elId.indexOf('ge-plus-') === 0 || elId.indexOf('gep-') === 0) {
-            return true;
-        }
-        // 通用规则：**固定定位且可交互**的元素一律放行（模组自建的 HUD/胶囊/面板基本都是 position:fixed）。
-        // 依据：游戏输入全部走 #GameCanvas（页面里唯一的 fixed 元素是负载自己的 game-window 对话框，本就该放行）。
-        if (typeof window.getComputedStyle === 'function') {
+        // ⑤ 固定定位且可交互（通用兜底）
+        if (rules.allowFixedInteractive && typeof window.getComputedStyle === 'function') {
             try {
                 var cs = window.getComputedStyle(el, null);
                 if (cs && cs.position === 'fixed' && cs.pointerEvents !== 'none' && cs.display !== 'none') {
@@ -92,15 +129,15 @@ function isGpPanelElement(target) {
                 }
             } catch (styleErr) { }
         }
-        var tag = el.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true) {
+        // ⑥ 输入类元素
+        if (rules.allowTags[el.tagName] ||
+            (rules.allowEditable && el.isContentEditable === true)) {
             return true;
         }
         el = el.parentElement;
     }
     return false;
 }
-
 // ==================== 触摸转鼠标事件（优化版） ====================
 var DELAY_TIME = 16;
 var MOVE_THRESHOLD = 3; // 像素移动阈值：参考Android版 moveThreshold=20f/density≈7物理px，折半为3CSSpx

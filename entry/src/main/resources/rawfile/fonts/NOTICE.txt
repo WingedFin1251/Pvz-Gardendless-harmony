@@ -1,0 +1,15 @@
+Gardendless Serif (GardendlessSerif-Bold.ttf)
+
+This font file is a subset of Noto Serif SC Bold, instantiated at weight 700
+from the Noto Serif SC variable font and reduced to the glyphs used by the
+Gardendless shell settings panel.
+
+Copyright 2017-2023 Adobe (http://www.adobe.com/).
+Noto is a trademark of Google Inc.
+
+Licensed under the SIL Open Font License, Version 1.1.
+The Font Software is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font
+License for the specific language, permissions and limitations:
+https://openfontlicense.org
+https://scripts.sil.org/OFL

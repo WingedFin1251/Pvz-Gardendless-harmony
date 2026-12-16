@@ -146,7 +146,25 @@ struct CocosJSApp {
   private jsDialogReply: ((ok: boolean, text: string) => void) | null = null;
   private jsDialogTimer?: number;
 
+  /**
+   * 注册设置面板标题用的随包宋体子集（Noto Serif SC Bold，OFL）。
+   * 必须在第一个 await 之前调用；注册失败时面板标题会退回系统字体，不影响功能。
+   */
+  private registerPanelFont(): void {
+    try {
+      this.getUIContext().getFont().registerFont({
+        familyName: 'Gardendless Serif',
+        familySrc: $rawfile('fonts/GardendlessSerif-Bold.ttf')
+      });
+      console.info('[shell] 设置面板标题字体已提交注册');
+    } catch (err) {
+      const error = err as BusinessError;
+      console.error(`设置面板标题字体注册失败: code=${error.code}, message=${error.message}`);
+    }
+  }
+
   async aboutToAppear() {
+    this.registerPanelFont();
     // 打开 Web 调试（官方建议在 aboutToAppear 中设置）
     try {
       webview.WebviewController.setWebDebuggingAccess(ENABLE_WEB_DEBUG);
@@ -421,10 +439,15 @@ struct CocosJSApp {
     return this.expectedRefresh + ' Hz';
   }
 
-  /** 面板用：判断投票看起来是否已生效（只做展示，不参与逻辑） */
-  private voteStatusText(): string {
+  /** 面板用：期望刷新率投票的结构化展示（标题 / 说明 / 色调 / 单行摘要） */
+  private refreshVoteInfo(): RefreshVoteView {
     if (this.expectedRefresh === 'off') {
-      return '未声明，由系统自行决定';
+      return {
+        title: '由系统自行决定',
+        detail: '期望刷新率已关闭，由系统自行决定。',
+        tone: 'neutral',
+        summary: '未声明，由系统自行决定'
+      };
     }
     let top = 0;
     for (let i = 0; i < this.supportedRefresh.length; i++) {
@@ -439,19 +462,61 @@ struct CocosJSApp {
       want = Number(this.expectedRefresh);
     }
     if (want > 0 && this.currentRefresh >= want) {
-      return '生效中 ✓';
+      return {
+        title: '生效中',
+        detail: `屏幕当前运行在 ${this.currentRefresh} Hz，已达到期望值。`,
+        tone: 'good',
+        summary: '生效中 ✓'
+      };
     }
     if (top > 0 && top <= 60) {
-      return '本机屏幕只有 60 Hz';
+      return {
+        title: '本机最高 60 Hz',
+        detail: '本机屏幕只有 60 Hz，无法声明更高刷新率。',
+        tone: 'neutral',
+        summary: '本机屏幕只有 60 Hz'
+      };
     }
     // 高刷已经上去了、只是没到期望值（例如期望「最高」=144 而屏幕上到 120）——
     // 这种情况说明声明是生效的，只是被系统按能力/策略封顶，不能说成"未接受"。
     if (this.currentRefresh > 60) {
-      return '部分生效（当前 ' + this.currentRefresh + ' < 期望 ' + want + '）';
+      return {
+        title: '部分生效',
+        detail: `当前 ${this.currentRefresh} Hz，低于期望的 ${want} Hz；声明已生效，但被屏幕能力或系统策略封顶。`,
+        tone: 'partial',
+        summary: `部分生效（当前 ${this.currentRefresh} < 期望 ${want}）`
+      };
     }
     // 仍停在 60：实测（手机 BRA-AL00）声明 120 与关闭都稳在 60 —— 系统不接受该声明。
     // 可操作建议：把「系统设置 → 显示和亮度 → 屏幕刷新率」从"智能"改为"高"。
-    return '系统未接受该声明（可把系统刷新率设为"高"再试）';
+    return {
+      title: '系统未接受',
+      detail: '把系统「显示和亮度 → 屏幕刷新率」设为“高”后再试；部分机型仍不会接受。',
+      tone: 'bad',
+      summary: '系统未接受该声明（可把系统刷新率设为"高"再试）'
+    };
+  }
+
+  private refreshStateTitle(): string {
+    return this.refreshVoteInfo().title;
+  }
+
+  private refreshStateDetail(): string {
+    return this.refreshVoteInfo().detail;
+  }
+
+  private refreshStateTone(): string {
+    return this.refreshVoteInfo().tone;
+  }
+
+  /** 面板用：屏幕刷新率档位（不带“屏幕档位：”前缀，标题由面板绘制） */
+  private supportedRefreshText(): string {
+    return this.supportedRefresh.length > 0 ? this.supportedRefresh.join(' / ') + ' Hz' : '读取中…';
+  }
+
+  /** 兼容旧调用：单行投票摘要 */
+  private voteStatusText(): string {
+    return this.refreshVoteInfo().summary;
   }
 
   /** 读页面里 GP-Next 的「帧率」设置（只读展示；设置入口在 GP-Next 面板 → 实验性） */
@@ -1106,13 +1171,19 @@ struct CocosJSApp {
       if (this.shellSettingsOpen) {
         SettingsPanel({
           isFillScreen: this.isFillScreen,
+          currentRefresh: this.currentRefresh,
           expectedRefresh: this.expectedRefresh,
-          statusLine: `当前 ${this.currentRefresh} Hz ｜ 期望 ${this.expectedRefreshLabel()} ｜ ${this.voteStatusText()}`,
-          supportedText: '屏幕档位：' + (this.supportedRefresh.length > 0 ? this.supportedRefresh.join(' / ') + ' Hz' : '读取中…'),
+          expectedLabel: this.expectedRefreshLabel(),
+          refreshStateTitle: this.refreshStateTitle(),
+          refreshStateDetail: this.refreshStateDetail(),
+          refreshStateTone: this.refreshStateTone(),
+          supportedText: this.supportedRefreshText(),
           engineFrameRate: this.engineFrameRate,
           engineFpsMeasured: this.engineFpsMeasured,
           schedulerFrameRate: this.schedulerFrameRate,
           frameSchedulerOn: this.frameSchedulerOn,
+          backupHint: this.backupHint,
+          backupBusy: this.backupBusy,
           onClose: () => { this.closeShellSettings(); },
           onToggleFill: () => { this.toggleFillScreen(); },
           onPickRefresh: (value: string) => { this.setExpectedRefresh(value); },
@@ -1120,10 +1191,8 @@ struct CocosJSApp {
           onForceUnlimited: () => { this.forceUnlimitedFrameRate(); },
           onOpenGpNext: () => { this.openGpNextPanel(); },
           onDisableScheduler: () => { this.disableExperimentalScheduler(); },
-                backupHint: this.backupHint,
-                backupBusy: this.backupBusy,
-                onExportStorage: () => { this.exportStorageToFile(); },
-                onImportStorage: () => { this.importStorageFromFile(); }
+          onExportStorage: () => { this.exportStorageToFile(); },
+          onImportStorage: () => { this.importStorageFromFile(); }
         })
       }
     }
@@ -1280,4 +1349,12 @@ interface WebLayout {
   height: Length;
   x: number;
   y: number;
+}
+
+/** 壳层设置面板中「期望刷新率」的状态展示 */
+interface RefreshVoteView {
+  title: string;
+  detail: string;
+  tone: string;
+  summary: string;
 }

@@ -12,12 +12,14 @@ ArkTS 原生壳层 + ArkWeb 承载 Cocos 构建产物，保留原版核心玩法
 | | |
 |:---|:---|
 | 应用名 | **Gardendless** |
-| 包名 | `com.gardendless.gpnext` |
+| 包名 | `com.Gardendless.game` |
 | 版本 | `0.16.31`（versionCode `1000012`） |
 | 设备类型 | `phone`、`tablet`、`2in1` |
 | SDK | `compatibleSdkVersion` 6.0.0(20) ／ `targetSdkVersion` 6.0.2(22) |
 
-> 应用名后续统一为 **Gardendless**；包名保持不变，可直接覆盖安装，桌面图标与名称以安装包为准
+> 应用名统一为 **Gardendless**；包名自 `com.gardendless.gpnext` 改为 `com.Gardendless.game`。
+> 新旧包名是两个独立应用，**不能覆盖安装**，旧版的应用数据（存档、设置）不会自动继承，
+> 可用 GP-Next 面板的存档导出/导入迁移。桌面图标与名称以安装包为准
 > （较早的安装包显示为 `Gardendless GP-Next`）。
 
 ---

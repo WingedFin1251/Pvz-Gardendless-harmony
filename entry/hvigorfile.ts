@@ -7,7 +7,8 @@ import * as path from 'path';
  * 构建产物自动命名。
  *
  * 产物名规则：pvzge[-变体]-<versionName>[-signed].hap
- *   - 变体取 bundleName 后缀：`.lite` → `-lite`，`.gpnext` → `-gpnext`，其它（基础版）不带
+ *   - 变体取 bundleName 后缀：`.lite` → `-lite`，`.gpnext`/`.game` → `-gpnext`，其它（基础版）不带
+ *     （GP-Next 包名已由 `com.gardendless.gpnext` 改为 `com.Gardendless.game`，产物名仍沿用 `-gpnext`）
  *   - 版本取 AppScope/app.json5 的 versionName 完整值（构建时读取，改版本号即改产物名）
  *   - **未签名包为主产物**：`pvzge-0.15.0.hap`
  *   - 若工程配置了签名（存在 signed 产物），额外输出 `pvzge-0.15.0-signed.hap`
@@ -48,7 +49,7 @@ function hapNamePlugin(): HvigorPlugin {
           let variant = '';
           if (bundleName.endsWith('.lite')) {
             variant = '-lite';
-          } else if (bundleName.endsWith('.gpnext')) {
+          } else if (bundleName.endsWith('.gpnext') || bundleName.endsWith('.game')) {
             variant = '-gpnext';
           }
           const baseName = `pvzge${variant}-${versionName}`;

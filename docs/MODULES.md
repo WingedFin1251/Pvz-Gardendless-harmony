@@ -442,7 +442,7 @@ return animationFrameRate = 0, Infinity;   // 其它值（含 0）= 无限制，
 
 ```powershell
 hdc -t <设备> file recv `
-  /data/app/el2/100/base/com.gardendless.<变体>/haps/entry/preferences/game_save `
+  /data/app/el2/100/base/<bundleName>/haps/entry/preferences/game_save `
   <本地路径>
 # 内容是 <preferences> 结构的 XML，键名与值都是明文
 ```

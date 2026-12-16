@@ -10,7 +10,7 @@
 |:---|:---|:---|:---|:---|:---|
 | `Gardendless` | **原仓库 / 基础版** | 原版游戏，**无** GP-Next 前端 | 通用壳层改进（比例约束 3:2 ~ 19:10、2in1 适配、告警修复），**无** GP 按钮 | `com.Pvz2.gardendless` / Gardendless | 本项目原仓库的工作副本，保留完整历史、tag 与 remote；`.git` 约 1.6 GB |
 | `Gardendless-lite` | **精简版 = 仓库精简的 GP-Next 版** | 含 GP-Next（wrapper + 50 个 Vite 分包） | 通用能力 + GP 按钮 | `com.gardendless.lite` / Gardendless Lite | 重建的精简历史；负载不入库；52 个跟踪文件；`.git` 约 0.7 MB |
-| `Gardendless-gpnext` | **GP-Next 版**（独立应用身份，可与 lite 共存） | 同 lite | 同 lite | `com.gardendless.gpnext` / Gardendless GP-Next | 同 lite |
+| `Gardendless-gpnext` | **GP-Next 版**（独立应用身份，可与 lite 共存） | 同 lite | 同 lite | `com.Gardendless.game`（原 `com.gardendless.gpnext`）/ Gardendless GP-Next | 同 lite |
 
 > **「精简」指仓库层面，不是功能层面。** 精简体现在：游戏负载（约 570 MB）不纳入版本管理、
 > 丢弃原仓库的 30+ 提交与 13 个 tag、跟踪文件从 8492 降到 52、`.git` 从 1.6 GB 降到 0.7 MB。

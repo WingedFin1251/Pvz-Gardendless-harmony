@@ -90,7 +90,7 @@ export class StorageBackup {
     const payload: string = '{"format":"' + StorageBackup.FORMAT + '","version":' + StorageBackup.VERSION
       + ',"exportedAt":"' + now.toISOString() + '"'
       + ',"origin":"https://cocos.local"'
-      + ',"app":{"bundle":"com.gardendless.gpnext","version":"' + deps.appVersion + '"}'
+      + ',"app":{"bundle":"com.Gardendless.game","version":"' + deps.appVersion + '"}'
       + ',"entries":' + entries + '}';
 
     const fileName: string = StorageBackup.buildFileName(now);

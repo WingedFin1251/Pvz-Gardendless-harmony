@@ -5,6 +5,15 @@ import { util, process } from '@kit.ArkTS';
 import { common, bundleManager } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { NativePerf, NativePerfSample } from './NativePerf';
+import { GpNextPathGuard } from './GpNextPathGuard';
+import {
+  GpNextArgs, GpNextBytesValue, GpNextCaptureResult, GpNextDialogFilter, GpNextDirEntry,
+  GpNextFileInfo, GpNextHeaders, GpNextImportPackages, GpNextLocalPackEntry, GpNextNativeSnapshot,
+  GpNextNotify, GpNextOpenExternal, GpNextOptions, GpNextPackFile, GpNextPackIndex,
+  GpNextPackIndexEnvelope, GpNextPackIndexFile, GpNextPickOpenTargets, GpNextPickSaveTarget,
+  GpNextRequest, GpNextScrollSensitivity, GpNextSettingsFile, GpNextSnapshotApp, GpNextSnapshotOs,
+  GpNextSnapshotProcess, GpNextSnapshotSystem, GpNextSourceRef
+} from './GpNextTypes';
 
 /**
  * GP-Next 原生桥：把网页侧的 Tauri 命令落到应用私有目录。
@@ -29,218 +38,6 @@ import { NativePerf, NativePerfSample } from './NativePerf';
  * 日志不存在 ⇒ null；信任通道不可用 ⇒ {available:false}；纯上报型 ⇒ 静默接受。
  */
 
-interface GpNextHeaders {
-  path: string;
-  options?: string;
-}
-
-interface GpNextOptions {
-  baseDir?: number;
-  /** 仅 plugin:fs|rename 使用：源 / 目标各自的 baseDir */
-  oldPathBaseDir?: number;
-  newPathBaseDir?: number;
-  recursive?: boolean;
-  /** 仅 plugin:dialog|open 使用：多选 / 选目录（对应 Tauri open 的选项） */
-  multiple?: boolean;
-  directory?: boolean;
-  encoding?: string;
-  headers?: GpNextHeaders;
-  defaultPath?: string;
-  filters?: Object[];
-}
-
-interface GpNextArgs {
-  path?: string;
-  /** plugin:path|join 用：任意段，前面段会被后面的绝对路径段替换（Tauri 语义） */
-  paths?: string[];
-  /** 0.16.27 包存储（gp_next_*）：内容寻址的包 digest */
-  digest?: string;
-  /** gp_next_install_pack 用：包内文件列表 */
-  files?: GpNextPackFile[];
-  /** gp_next_capture_local_pack 用：本地包源路径（如 gp-next/packs/xxx） */
-  source?: string;
-  /** gp_next_shell_log 用：垫片侧的一行诊断文本 */
-  message?: string;
-  /** 0.16.31 gp_next_remove_local_sources 用：要删除的本地包源（`{path, fingerprint}` 或纯字符串） */
-  sources?: Object[];
-  oldPath?: string;
-  newPath?: string;
-  url?: string;
-  directory?: number;
-  options?: GpNextOptions;
-  __gpNextBytes?: string;
-  event?: string;
-  eventId?: number;
-  payload?: Object;
-  handler?: number;
-  target?: Object;
-  protocol?: string;
-}
-
-/**
- * Tauri plugin-fs 的 `FileInfo`（`plugin:fs|lstat` / `plugin:fs|stat` 的返回值）。
- * 0.15.0 的数据包加载器靠它逐级校验路径祖先：`isSymlink` 为真就拒绝、`!isDirectory` 也拒绝，
- * 最后按 `isFile` 分流。旧负载里这条命令由页面内联的 polyfill 用 localStorage 桩糊过去，
- * 0.15.0 去掉 polyfill 后必须由原生桥提供 —— 实测缺失时报
- * 「[Files] 未兼容的 GP-Next 命令：plugin:fs|lstat」，模组页显示 1 项错误。
- */
-interface GpNextFileInfo {
-  isFile: boolean;
-  isDirectory: boolean;
-  isSymlink: boolean;
-  size: number;
-  mtime: number;
-  atime: number;
-  birthtime: number;
-  readonly: boolean;
-}
-
-interface GpNextRequest {
-  command: string;
-  args?: GpNextArgs;
-  options?: GpNextOptions;
-}
-
-interface GpNextBytesValue {
-  __gpNextBytes: string;
-}
-
-interface GpNextDirEntry {
-  name: string;
-  isDirectory: boolean;
-  isFile: boolean;
-  isSymlink: boolean;
-}
-
-/**
- * `gp_next_local_package_inventory` 的返回元素（0.16.27 新增）。
- * payload 只把它当作 Map 用：path → fingerprint，指纹只比相等，格式随意。
- */
-interface GpNextLocalPackEntry {
-  path: string;
-  fingerprint: string;
-}
-
-/** 0.16.27 包存储里"一个包内文件"的传输形态（path + base64 内容） */
-interface GpNextPackFile {
-  path: string;
-  base64: string;
-}
-
-/** gp_next_read_package_index 的返回：{ digest, files:[{path,length}] } */
-interface GpNextPackIndexFile {
-  path: string;
-  length: number;
-}
-
-/** gp_next_remove_local_sources 的元素：负载传的是 {path, fingerprint} */
-interface GpNextSourceRef {
-  path: string;
-  fingerprint?: string;
-}
-/** gp_next_read_package_index 的外层包装：负载按 `{index, eager}` 解构 */
-interface GpNextPackIndexEnvelope {
-  index: GpNextPackIndex;
-  eager: GpNextPackFile[];
-}
-interface GpNextPackIndex {
-  digest: string;
-  files: GpNextPackIndexFile[];
-}
-
-/** gp_next_capture_local_pack 的返回：目录包给 files，zip 包给 zip 的 base64 */
-interface GpNextCaptureResult {
-  zip: string | null;
-  files: GpNextPackFile[];
-}
-
-/**
- * 性能页"原生指标"块的数据结构，字段名必须和 payload 的 tab-performance 对齐：
- * 面板按 `native.status === 'available'` 决定是否渲染这些行，并按 `process.cpuStatus`
- * / `system.cpuStatus` 逐行判断（不设的话会被当成 available 去渲染 undefined）。
- */
-interface GpNextSnapshotOs {
-  name: string;
-  longVersion: string;
-  arch: string;
-}
-
-interface GpNextSnapshotApp {
-  version: string;
-}
-
-interface GpNextSnapshotProcess {
-  pid: number;
-  cpuStatus: string;
-  cpuUsage: number | null;
-  memoryBytes: number | null;
-}
-
-interface GpNextSnapshotSystem {
-  cpuStatus: string;
-  cpuUsage: number | null;
-  usedMemoryBytes: number | null;
-  totalMemoryBytes: number | null;
-}
-
-interface GpNextNativeSnapshot {
-  source: string;
-  status: string;
-  collectedAtMs: number;
-  os: GpNextSnapshotOs;
-  app: GpNextSnapshotApp;
-  process: GpNextSnapshotProcess;
-  system: GpNextSnapshotSystem;
-}
-
-/**
- * 宿主能力（都涉及 UI / 系统对话框）以函数参数传入，而不是用对象字面量实现接口——
- * ArkTS 的 arkts-no-untyped-obj-literals 不允许在调用处用字面量实现带方法的接口。
- */
-export type GpNextOpenExternal = (url: string) => void;
-export type GpNextPickSaveTarget = (fileName: string) => Promise<string | null>;
-export type GpNextImportPackages = () => Promise<void>;
-/**
- * 选文件（新版模组导入）：extensions 是**不带点**的后缀数组，multiple 为多选。
- * 返回用户选中的 uri 列表；用户取消时返回空数组（与"选择失败"合并处理，因为桥里两者结果都是"没有文件"）。
- */
-export type GpNextPickOpenTargets = (extensions: string[], multiple: boolean, directory: boolean) => Promise<string[]>;
-
-/**
- * 顶部提示（宿主页面实现）。导出失败时**必须**让用户看见原因：
- * 之前只写日志，用户只看到系统选择器建的空文件，完全不知道发生了什么。
- */
-export type GpNextNotify = (message: string, duration: number) => void;
-
-/** plugin:dialog|open 的 filters 元素 */
-interface GpNextDialogFilter {
-  name?: string;
-  extensions?: string[];
-}
-
-/** gp-next/settings.json 的结构（与 payload 内 polyfill 预置的默认值保持一致） */
-interface GpNextScrollSensitivity {
-  enabled: boolean;
-  wheel: number;
-  discreteMinIntervalMs: number;
-}
-
-interface GpNextSettingsFile {
-  version: number;
-  packOrder: string[];
-  disabledPacks: string[];
-  scrollSensitivity: GpNextScrollSensitivity;
-}
-
-const GP_NEXT_DIR: string = 'gp-next';
-// P1：导出件改为**持久目录**（旧版是隐藏的 .exports，交付后还会删掉源文件）。
-// 语义对齐桌面端：dialog|save 返回的路径必须长期可读，用户位置那份只是副本。
-// 见 agent/persistence.md §8（RC-1/RC-3）。
-const EXPORT_DIR: string = 'exports';
-/** 旧版临时导出目录，仅用于启动时一次性迁移 */
-const LEGACY_EXPORT_DIR: string = '.exports';
-const INCOMING_DIR: string = '.incoming';
-
 function errorText(err: Object): string {
   const businessError = err as BusinessError;
   if (businessError && businessError.message) {
@@ -255,6 +52,7 @@ export class GpNextBridge {
   private importPackagesHandler: GpNextImportPackages;
   private pickOpenTargetsHandler: GpNextPickOpenTargets;
   private notifyHandler: GpNextNotify;
+  private readonly pathGuard: GpNextPathGuard;
   private baseDir: string;
   private root: string;
   private exportDir: string;
@@ -277,10 +75,11 @@ export class GpNextBridge {
     this.pickOpenTargetsHandler = pickOpenTargets;
     this.notifyHandler = notify;
     this.abilityContext = context;
-    this.baseDir = GpNextBridge.trimTrailingSlash(context.filesDir);
-    this.root = `${this.baseDir}/${GP_NEXT_DIR}`;
-    this.exportDir = `${this.root}/${EXPORT_DIR}`;
-    this.incomingDir = `${this.root}/${INCOMING_DIR}`;
+    this.pathGuard = new GpNextPathGuard(context.filesDir);
+    this.baseDir = this.pathGuard.getBaseDir();
+    this.root = this.pathGuard.getRoot();
+    this.exportDir = this.pathGuard.getExportDir();
+    this.incomingDir = this.pathGuard.getIncomingDir();
     this.ensureBaseDirs();
     console.info(`[gp-next-bridge] 数据根目录: ${this.root}`);
     this.migrateLegacyExports();
@@ -292,7 +91,7 @@ export class GpNextBridge {
    * 旧版交付成功后就会删源，所以这里通常没什么可搬；搬不动的只记日志，不阻塞启动。
    */
   private migrateLegacyExports(): void {
-    const legacyDir: string = `${this.root}/${LEGACY_EXPORT_DIR}`;
+    const legacyDir: string = this.pathGuard.getLegacyExportDir();
     try {
       if (!fs.accessSync(legacyDir)) {
         return;
@@ -884,48 +683,12 @@ export class GpNextBridge {
 
   // ==================== 路径与沙箱 ====================
 
-  private static trimTrailingSlash(path: string): string {
-    return path.endsWith('/') ? path.substring(0, path.length - 1) : path;
-  }
-
   private dirname(path: string): string {
-    const index = path.lastIndexOf('/');
-    if (index <= 0) {
-      return '/';
-    }
-    return path.substring(0, index);
+    return this.pathGuard.dirname(path);
   }
 
-  /**
-   * Tauri `path.join(...segments)` 的语义（= Rust `PathBuf::push`）：
-   * 逐段拼接；遇到**绝对段**（以 `/` 开头）就丢弃之前的结果重新开始；
-   * 空段忽略；重复斜杠折叠。
-   * 注意：这里不做 `..` 归一（Rust 的 push 也不做），交给后续 resolve() 去拒绝越界。
-   */
   private joinPath(segments: string[]): string {
-    let joined: string = '';
-    for (let index = 0; index < segments.length; index++) {
-      const raw: string = segments[index];
-      if (raw === undefined || raw === null) {
-        continue;
-      }
-      const segment: string = raw.trim().replace(/\\/g, '/');
-      if (segment.length === 0) {
-        continue;
-      }
-      if (segment.startsWith('/')) {
-        joined = segment;
-        continue;
-      }
-      if (joined.length === 0) {
-        joined = segment;
-      } else if (joined.endsWith('/')) {
-        joined = joined + segment;
-      } else {
-        joined = joined + '/' + segment;
-      }
-    }
-    return joined;
+    return this.pathGuard.joinPath(segments);
   }
 
   /**
@@ -944,12 +707,7 @@ export class GpNextBridge {
    * 返回的索引里仍原样回显请求的 digest，以满足 payload 的 `snapshot.digest === 请求值` 校验。
    */
   private packDirOf(digest: string): string {
-    let real: string = digest;
-    const slash: number = digest.lastIndexOf('/');
-    if (slash >= 0 && slash < digest.length - 1) {
-      real = digest.substring(slash + 1);
-    }
-    return `${this.root}/installed/${real}`;
+    return this.pathGuard.packDirOf(digest);
   }
   private collectIndexFiles(dir: string, prefix: string, out: GpNextPackIndexFile[], depth: number): void {
     if (depth > 12 || out.length >= 4000) {
@@ -1042,30 +800,7 @@ export class GpNextBridge {
    * 拒绝任何 . / .. 段，避免越过沙箱。
    */
   private resolve(rawPath: string, options: GpNextOptions | undefined): string {
-    if (options && options.baseDir !== undefined && options.baseDir !== 14) {
-      throw new Error(`不允许访问 Tauri baseDir ${options.baseDir}`);
-    }
-    let raw: string = rawPath.trim().replace(/\\/g, '/');
-    if (raw.startsWith('file://')) {
-      raw = raw.substring(7);
-    }
-    const combined: string = raw.startsWith('/') ? raw : `${this.baseDir}/${raw}`;
-    const parts: string[] = [];
-    const segments: string[] = combined.split('/');
-    for (const segment of segments) {
-      if (segment.length === 0) {
-        continue;
-      }
-      if (segment === '.' || segment === '..') {
-        throw new Error(`GP-Next 路径非法: ${rawPath}`);
-      }
-      parts.push(segment);
-    }
-    const normalized: string = `/${parts.join('/')}`;
-    if (normalized !== this.baseDir && !normalized.startsWith(`${this.baseDir}/`)) {
-      throw new Error(`GP-Next 路径越界: ${rawPath}`);
-    }
-    return normalized;
+    return this.pathGuard.resolve(rawPath, options);
   }
 
   /**

@@ -2,7 +2,6 @@ import { common, Want } from '@kit.AbilityKit';
 import { FilePickerHost } from '../services/FilePickerHost';
 import { StorageBackupDeps } from '../services/StorageBackup';   // A6：手动导出/导入 localStorage
 import { bundleManager } from '@kit.AbilityKit';                // A6：把应用版本写进导出文件
-import { preferences } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit'; // 确保已导入
 
 import { GpNextBridge } from '../services/gpnext/GpNextBridge';
@@ -24,18 +23,13 @@ import {
   describeRefreshVote, formatExpectedRefresh, formatSupportedRefresh, RefreshVoteView
 } from '../services/RefreshVotePresentation';
 import {
-  buildStartupInjectedScript, findMissingPayloadFiles, StartupScriptBundle
-} from '../services/web/StartupSupport';
+  StartupCoordinator, StartupHooks, StartupResources
+} from '../services/web/StartupCoordinator';
 
 
 // GP 入口按钮的无操作自动贴边隐藏延迟（ms）。
 // 按钮的外观与几何常量（大小 / 留白 / 贴边宽度 / 触摸容差）在 components/GpFloatingButton.ets
 const GP_BUTTON_HIDE_DELAY: number = 4000;
-
-// Web 调试开关（DevTools）：置 true 后可用 hdc fport + chrome://inspect 排查 GP-Next 的失败点。
-// ArkWeb 默认关闭；正式发布保持 false（DevTools 常驻会带来额外开销与调试面暴露）。
-// 需要排查时改回 true 重新构建即可。
-const ENABLE_WEB_DEBUG: boolean = false;
 
 // 画面比例约束区间（3:2 ~ 17:9）与换算逻辑都在 common/AspectRatio.ets
 
@@ -77,15 +71,12 @@ struct CocosJSApp {
   // A6：数据备份（手动求全）—— 导出/导入进行中与提示文案
   @State private backupBusy: boolean = false;
   @State private backupHint: string = '';
-  /** A6.2：本次启动前暂存的待应用导入数据（非空时会被内联进注入脚本）*/
-  private pendingImportJson: string = '';
   private readonly shellPrefs: ShellPrefs = new ShellPrefs();            // 壳层自己的偏好（见 services/ShellPrefs.ets）
   private settingsController?: ShellSettingsController;
   private timeoutId?: number;
   /** 状态提示淡出后清空文案的定时器（M1：原来没跟踪，导致新提示被旧定时器立刻清空） */
   private fadeOutTimer?: number;
   private hideButtonTimer?: number;
-  private prefs?: preferences.Preferences;
   // GP-Next 原生桥：把网页侧的 Tauri 命令（fs / 另存为 / 打开目录）落到 filesDir/gp-next
   private gpNextBridge?: GpNextBridge;
   // Web 对页能力（controller / JS / 代理 / 下载 / Cookie / 资源拦截），第一个 await 前创建
@@ -129,40 +120,23 @@ struct CocosJSApp {
   private jsDialogController?: JsDialogController;
 
   async aboutToAppear() {
-    // ⚠️ WebSession 必须最先同步创建：SettingsController、桥和 GameWebView 都依赖它，
-    // 且必须在 aboutToAppear 的第一个 await 之前完成初始化。
-    this.webSession = new WebSession({
-      openExternal: (url: string): void => {
-        this.openExternal(url);
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (!context) {
+      console.error('获取 Context 失败');
+      return;
+    }
+    // ⚠️ StartupCoordinator 的构造是同步初始化段：WebSession / JS 弹框 / 设置控制器 /
+    // 文件选择器 / 原生桥必须在第一个 await 之前全部完成。aboutToAppear 是 async 的，
+    // 框架只保证第一个 await 之前的同步部分早于 build()/onControllerAttached；
+    // 否则 WebSession 注册原生桥时会看到 gpNextBridge 还是 undefined，导致页面启动失败。
+    const hooks: StartupHooks = {
+      applyDialogState: (state: JsDialogViewState): void => {
+        this.jsDialogVisible = state.visible;
+        this.jsDialogKind = state.kind;
+        this.jsDialogMessage = state.message;
+        this.jsDialogInput = state.defaultValue;
       },
-      pickSavePathStrict: (fileName: string): Promise<string | null> => {
-        return this.filePickerHost.pickSaveTargetStrict(fileName);
-      },
-      getContext: (): common.UIAbilityContext | undefined => {
-        return this.getUIContext()?.getHostContext() as common.UIAbilityContext;
-      },
-      updateDownloadProgress: (percent: number): void => {
-        // 仅当当前文案是"下载中"才刷新百分比，避免覆盖刚弹出的其它提示
-        if (this.downloadStatus.startsWith('下载中')) {
-          this.downloadStatus = `下载中: ${percent}%`;
-        }
-      },
-      notify: (message: string, duration: number): void => {
-        this.showStatusMessage(message, duration);
-      },
-      loadRawFile: (path: string): Resource => $rawfile(path)
-    });
-    this.webSession.setDebuggingAccess(ENABLE_WEB_DEBUG);
-    // 网页弹框控制器必须在 Web 创建前就绪；这里只把控制器状态映射到本页 @State。
-    this.jsDialogController = new JsDialogController((state: JsDialogViewState) => {
-      this.jsDialogVisible = state.visible;
-      this.jsDialogKind = state.kind;
-      this.jsDialogMessage = state.message;
-      this.jsDialogInput = state.defaultValue;
-    });
-    // 设置/刷新率/引擎控制器也在 Web 创建前就绪；页面里的 @State 只作为 UI 镜像。
-    this.settingsController = new ShellSettingsController(this.shellPrefs, {
-      applyState: (state: ShellSettingsState): void => {
+      applySettingsState: (state: ShellSettingsState): void => {
         this.shellSettingsOpen = state.shellSettingsOpen;
         this.isFillScreen = state.isFillScreen;
         this.expectedRefresh = state.expectedRefresh;
@@ -173,100 +147,45 @@ struct CocosJSApp {
         this.frameSchedulerOn = state.frameSchedulerOn;
         this.schedulerFrameRate = state.schedulerFrameRate;
       },
-      runJs: (script: string): Promise<string> => this.runJs(script),
+      applyInjectedScript: (baseScript: string, injectedScript: string): void => {
+        this.injectedBaseScript = baseScript;
+        this.injectedScript = injectedScript;
+      },
+      markInjectedScriptReady: (): void => {
+        this.injectedScriptReady = true;
+      },
       notify: (message: string, duration: number): void => {
         this.showStatusMessage(message, duration);
       },
-      refreshWeb: (): void => {
-        this.webSession?.refresh();
-      }
-    });
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    if (!context) {
-      console.error('获取 Context 失败');
-      return;
-    }
-    this.filePickerHost.attach(context, (message: string, duration: number): void => {
-      this.showStatusMessage(message, duration);
-    });
-
-    // ⚠️ 建桥必须放在**本函数第一个 await 之前**！
-    // aboutToAppear 是 async 的，框架**不等它** —— 只保证"第一个 await 之前的同步部分"
-    // 早于 build()/onControllerAttached 完成。曾把读暂存位的 await 插在建桥之前，
-    // 结果 onControllerAttached 先跑、WebSession 注册原生桥时看到 gpNextBridge 还是 undefined
-    // ⇒ 跳过注册 ⇒ 页面 document-start 调 __gpNextNative.invoke 报"原生桥尚未就绪"
-    // ⇒ 负载 beforeEngineImport 的 fs|exists 失败 ⇒ Cocos 启动失败 ⇒ 触发负载的 startup-recovery。
-    // 原生桥需要宿主提供三件事：打开外链、另存为、导入数据包
-    // （ArkTS 不允许用对象字面量实现带方法的接口，故直接传函数）
-    this.gpNextBridge = new GpNextBridge(context,
-      (url: string) => {
+      openExternal: (url: string): void => {
         this.openExternal(url);
       },
-      (fileName: string) => this.filePickerHost.pickSaveTarget(fileName),
-      () => this.showDataDir(),
-      (extensions: string[], multiple: boolean, directory: boolean) =>
-        this.filePickerHost.pickOpenTargets(extensions, multiple, directory),
-      // 导出失败必须让用户看见（以前只写日志，用户只看到空文件）
-      (message: string, duration: number): void => {
-        this.showStatusMessage(message, duration);
-      });
+      showDataDir: (): Promise<void> => this.showDataDir(),
+      getContext: (): common.UIAbilityContext | undefined => {
+        return this.getUIContext()?.getHostContext() as common.UIAbilityContext;
+      },
+      updateDownloadProgress: (percent: number): void => {
+        // 仅当当前文案是"下载中"才刷新百分比，避免覆盖刚弹出的其它提示
+        if (this.downloadStatus.startsWith('下载中')) {
+          this.downloadStatus = `下载中: ${percent}%`;
+        }
+      },
+      loadRawFile: (path: string): Resource => $rawfile(path)
+    };
+    const coordinator = new StartupCoordinator({
+      context: context,
+      filePickerHost: this.filePickerHost,
+      preferenceStore: this.preferenceStore,
+      shellPrefs: this.shellPrefs
+    }, hooks);
+    // 同步初始化结果必须在第一个 await 之前交给页面字段（build / 代理注册稍后会用到）。
+    const resources: StartupResources = coordinator.getResources();
+    this.webSession = resources.webSession;
+    this.jsDialogController = resources.jsDialogController;
+    this.settingsController = resources.settingsController;
+    this.gpNextBridge = resources.gpNextBridge;
 
-    // A6.2：必须先于注入脚本拼接读一次暂存位 —— 那份 JSON 会被内联进 document-start 脚本，
-    // 从而在负载任何代码之前同步写入 localStorage。
-    try {
-      this.prefs = await preferences.getPreferences(context, { name: 'game_save' });
-      this.preferenceStore.attach(this.prefs);
-      const staged = await this.preferenceStore.getPendingImport();
-      if (staged.length > 0) {
-        this.pendingImportJson = staged;
-        await this.preferenceStore.clearPendingImport();
-        console.info(`[A6] 检测到待应用导入数据: ${staged.length} 字符，将内联进注入脚本`);
-      }
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`读取待应用导入数据失败: code=${error.code}, message=${error.message}`);
-    }
-
-    // 注入脚本组装（shim → storage → perf → touch → 待应用导入数据）与负载自检都在服务里。
-    // 读文件失败也要放行（用初值=仅 shim），否则页面永远停在加载态。
-    try {
-      const bundle: StartupScriptBundle = buildStartupInjectedScript(context, this.pendingImportJson);
-      this.injectedBaseScript = bundle.baseScript;
-      this.injectedScript = bundle.injectedScript;
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`组装注入脚本失败: code=${error.code}, message=${error.message}`);
-    }
-    this.injectedScriptReady = true;   // 闸门打开：此后才允许创建 Web
-
-    const missing: string[] = findMissingPayloadFiles(context);
-    if (missing.length > 0) {
-      this.showStatusMessage(`负载缺失: ${missing.join('、')}`, 8000);
-    }
-
-
-
-    // 初始化 Preferences
-    try {
-      // M3：两种重载都有效 —— 官方文档把 Options 形式标为「10+」（API 10 新增能力），
-      // 并没有废弃 getPreferences(context, name: string)。这里用 Options 形式只是因为键名显式、不易写错。
-      this.prefs = await preferences.getPreferences(context, { name: 'game_save' });
-      this.preferenceStore.attach(this.prefs);   // 交给落盘层（Web 侧白名单键的持久化）
-      this.shellPrefs.attach(this.prefs);        // 交给壳层偏好（铺满 / 期望刷新率 / 提示标记）
-      // 恢复“铺满画面”与“期望刷新率”偏好（由设置控制器统一写入 UI 镜像）
-      if (this.settingsController) {
-        await this.settingsController.restorePreferences();
-      }
-      // 首次启动提示一次：设置面板在长按 GP 按钮里（发现性）
-      const hintSeen = await this.shellPrefs.loadHintSeen();
-      if (!hintSeen) {
-        this.showStatusMessage('提示：长按右下角 GP 按钮可打开设置', 5000);
-        await this.shellPrefs.markHintSeen();
-      }
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`初始化 Preferences 失败: code=${error.code}, message=${error.message}`);
-    }
+    await coordinator.start();
 
     // 启动后开始计时：无操作一段时间后把 GP 按钮贴边隐藏
     this.scheduleGpHide();
@@ -274,6 +193,7 @@ struct CocosJSApp {
     // 期望帧率投票（页面可见期间持有；页面不可见时在 onPageHide 里停掉）
     this.settingsController?.startHighRefreshVote();
   }
+
 
   /** 面板用：期望刷新率的可读文案 */
   private expectedRefreshLabel(): string {
@@ -683,7 +603,6 @@ struct CocosJSApp {
       reload: (entriesJson: string): void => {
         // A6.2：⚠️ 必须把 @State 改成**不同的值**，否则 Web 组件不会重新取 attribute，
         // 重载后的注入脚本里就没有这份数据（导入会静默不生效）。
-        this.pendingImportJson = entriesJson;
         this.injectedScript = this.injectedBaseScript
           + '\n;\nwindow.__pvzApplyImportSync(' + JSON.stringify(entriesJson) + ');';
         console.info(`[A6] 注入脚本已更新（内联 ${entriesJson.length} 字符导入数据），即将重新加载`);

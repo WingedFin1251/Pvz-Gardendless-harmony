@@ -146,25 +146,7 @@ struct CocosJSApp {
   private jsDialogReply: ((ok: boolean, text: string) => void) | null = null;
   private jsDialogTimer?: number;
 
-  /**
-   * 注册设置面板标题用的随包宋体子集（Noto Serif SC Bold，OFL）。
-   * 必须在第一个 await 之前调用；注册失败时面板标题会退回系统字体，不影响功能。
-   */
-  private registerPanelFont(): void {
-    try {
-      this.getUIContext().getFont().registerFont({
-        familyName: 'Gardendless Serif',
-        familySrc: $rawfile('fonts/GardendlessSerif-Bold.ttf')
-      });
-      console.info('[shell] 设置面板标题字体已提交注册');
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`设置面板标题字体注册失败: code=${error.code}, message=${error.message}`);
-    }
-  }
-
   async aboutToAppear() {
-    this.registerPanelFont();
     // 打开 Web 调试（官方建议在 aboutToAppear 中设置）
     try {
       webview.WebviewController.setWebDebuggingAccess(ENABLE_WEB_DEBUG);

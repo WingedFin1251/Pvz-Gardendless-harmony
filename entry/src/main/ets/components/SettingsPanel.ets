@@ -1,31 +1,29 @@
 import {
-  PANEL_SERIF_FAMILY, PANEL_MAX_WIDTH, PANEL_MAX_HEIGHT, PANEL_RADIUS, PANEL_TOP_RULE,
-  PANEL_HPAD_NORMAL, PANEL_HPAD_COMPACT, PANEL_HPAD_TINY,
-  PANEL_VPAD_TOP_NORMAL, PANEL_VPAD_TOP_COMPACT, PANEL_VPAD_BOTTOM_NORMAL, PANEL_VPAD_BOTTOM_COMPACT,
-  PANEL_COVER_WIDTH_NORMAL, PANEL_COVER_WIDTH_MEDIUM, PANEL_COVER_WIDTH_NARROW,
-  PANEL_SPREAD_GAP_NORMAL, PANEL_SPREAD_GAP_MEDIUM, PANEL_SPREAD_GAP_NARROW,
-  PANEL_LEDGER_PAD_NORMAL, PANEL_LEDGER_PAD_MEDIUM, PANEL_LEDGER_PAD_NARROW,
-  PANEL_LABEL_WIDTH_NORMAL, PANEL_LABEL_WIDTH_MEDIUM, PANEL_LABEL_WIDTH_NARROW,
-  PANEL_ENTRY_GAP_NORMAL, PANEL_ENTRY_GAP_MEDIUM, PANEL_ENTRY_GAP_NARROW,
-  PANEL_FS_COVER_NORMAL, PANEL_FS_COVER_MEDIUM, PANEL_FS_COVER_NARROW,
-  PANEL_FS_ENTRY_NORMAL, PANEL_FS_ENTRY_MEDIUM, PANEL_FS_ENTRY_NARROW,
-  PANEL_FS_BODY, PANEL_FS_HINT_NORMAL, PANEL_FS_HINT_COMPACT, PANEL_ENGINE_STACK_BELOW
+  PANEL_MAX_WIDTH, PANEL_WIDTH_RATIO, PANEL_MIN_WIDTH, PANEL_MAX_HEIGHT, PANEL_RADIUS,
+  PANEL_PAD_NORMAL, PANEL_PAD_COMPACT,
+  PANEL_NAV_WIDTH_NORMAL, PANEL_NAV_WIDTH_COMPACT,
+  PANEL_NAV_GAP_NORMAL, PANEL_NAV_GAP_COMPACT,
+  PANEL_ROW_HEIGHT_NORMAL, PANEL_ROW_HEIGHT_COMPACT,
+  PANEL_ROW_GAP_NORMAL, PANEL_ROW_GAP_COMPACT,
+  PANEL_TITLE_FS_NORMAL, PANEL_TITLE_FS_COMPACT,
+  PANEL_SECTION_FS_NORMAL, PANEL_SECTION_FS_COMPACT,
+  PANEL_BODY_FS_NORMAL, PANEL_BODY_FS_COMPACT, PANEL_SMALL_FS,
+  PANEL_NAV_FS_NORMAL, PANEL_NAV_FS_COMPACT,
+  PANEL_FOOTER_BUTTON_H, PANEL_FOOTER_BUTTON_H_COMPACT
 } from '../common/PanelStyle';
 import { parseVp } from '../common/AspectRatio';
 
 /**
- * 壳层设置面板（长按 GP 按钮打开）—— 纸上庭园 · 横屏原生版。
+ * 壳层设置面板（长按 GP 按钮打开）—— GP-Next 弹窗风格 · 横屏原生版。
  *
- * 视觉依据：用户 2026-12-17 修改的横屏版 almanac.html（封面索引 + 账本式设置条目）。
+ * 视觉依据：agent/ui-panel-design.md 与 ..\.clean-staging\settings-refs\ref-01..05.jpeg。
+ *   - 居中深色半透明面板 + 1px 叶绿描边，圆角 14vp；外面只留很轻的遮罩，让游戏画面可见。
+ *   - 左上蓝色图标徽章 + 暖黄绿无衬线粗体标题；右上红色圆形关闭。
+ *   - 左侧分类列表（暗绿底 + 亮绿描边表示选中），右侧详情卡单独滚动。
+ *   - 颜色全部有语义：绿=就绪/主操作/选中，蓝=信息/链接，橙=提醒，红=关闭/危险，白灰=正文/次要。
+ *   - 底部只有一个亮绿主 CTA「完成并返回」；其余按钮为描边次按钮或蓝色轻量操作。
  * 设计约定：**本组件只负责画和转发点击**，不持有任何业务状态、不做读写。
- * 所有显示值由父组件算好后通过 @Prop 传入（刷新率标题/说明/色调已由 Index 拆好），
- * 所有动作通过回调交回父组件执行 —— 刷新率投票/帧率读取等逻辑仍集中在 Index 一处。
- *
- * 布局：
- *   - 整屏为暗色遮罩，面板最大 1180×636vp，居中；点击遮罩关闭（由根节点接住）。
- *   - 面板内是「左封面 + 右账本」的固定双栏：封面不随账本滚动，方便随时点「完成」或索引。
- *   - 右栏用 List 承载四个设置条目；窄屏/矮屏时账本独立滚动，封面索引调用 scrollToIndex。
- *   - 只有横屏：按可用宽高三档缩放，不实现竖屏底栏/单栏布局（module.json5 已锁 landscape）。
+ * 所有显示值由父组件通过 @Prop 传入；所有动作通过回调交回父组件执行。
  */
 @Component
 export struct SettingsPanel {
@@ -59,507 +57,92 @@ export struct SettingsPanel {
   // —— 仅本组件使用的视图状态 ——
   @State private availW: number = 1280;
   @State private availH: number = 800;
-  private ledgerScroller: Scroller = new Scroller();
+  @State private section: number = 0;
+  private detailScroller: Scroller = new Scroller();
+  private navScroller: Scroller = new Scroller();
 
-  // ==================== 响应断点与尺寸 ====================
+  // ==================== 尺寸与响应 ====================
 
   private isCompact(): boolean {
-    return this.availH > 0 && this.availH < 720;
-  }
-
-  private isUltraShort(): boolean {
-    return this.availH > 0 && this.availH < 400;
-  }
-
-  private isMedium(): boolean {
-    return this.availW < 1080;
-  }
-
-  private isNarrow(): boolean {
-    return this.availW < 860;
-  }
-
-  private isTiny(): boolean {
-    return this.availW < 760;
+    return this.availW > 0 && this.availH > 0 && (this.availW < 760 || this.availH < 620);
   }
 
   private panelWidth(): number {
     if (this.availW <= 0) {
       return PANEL_MAX_WIDTH;
     }
-    const margin: number = this.availW < 720 ? 16 : 40;
-    return Math.min(PANEL_MAX_WIDTH, Math.max(300, this.availW - margin));
+    const ratioWidth: number = this.availW * PANEL_WIDTH_RATIO;
+    const maxByScreen: number = this.availW - (this.availW < 760 ? 24 : 32);
+    return Math.min(PANEL_MAX_WIDTH, maxByScreen, Math.max(PANEL_MIN_WIDTH, ratioWidth));
   }
 
   private panelHeight(): number {
     if (this.availH <= 0) {
-      return 507;
+      return PANEL_MAX_HEIGHT;
     }
-    const margin: number = this.isCompact() ? (this.availH < 520 ? 18 : 26) : 32;
-    // 估算值按 ArkUI 实际行高留 24vp 余量：避免最后一行的说明文字被 List 视口裁掉半行。
-    const natural: number = this.pagePadTop() + this.headerHeightEstimate()
-      + Math.max(this.coverHeightEstimate(), this.ledgerHeightEstimate()) + this.pagePadBottom() + 24;
-    return Math.min(PANEL_MAX_HEIGHT, Math.max(300, Math.min(natural, this.availH - margin)));
+    const margin: number = this.availH < 520 ? 18 : 44;
+    return Math.min(PANEL_MAX_HEIGHT, Math.max(280, this.availH - margin));
   }
 
-  /** 只用于估算面板自然高度（设计稿 1180×507vp，不随内容固定拉满 636vp） */
-  private textLines(text: string, width: number, fontSize: number): number {
-    const usable: number = Math.max(1, width);
-    const lines: number = Math.ceil((text.length * fontSize) / usable);
-    return Math.max(1, lines);
+  private pad(): number {
+    return this.isCompact() ? PANEL_PAD_COMPACT : PANEL_PAD_NORMAL;
   }
 
-  private headerHeightEstimate(): number {
-    return 36 + this.headerPadBottom() + 1 + this.spreadTop();
+  private navWidth(): number {
+    return this.isCompact() ? PANEL_NAV_WIDTH_COMPACT : PANEL_NAV_WIDTH_NORMAL;
   }
 
-  private coverHeightEstimate(): number {
-    let height: number = this.coverTitleLineHeight();
-    if (!this.isUltraShort()) {
-      height += this.ledeMarginTop() + this.ledeLineHeight();
-    }
-    height += this.indexMarginTop() + 1 + this.indexHeight() * 4;
-    height += this.bottomMarginTop() + this.doneHeight() + this.noteMarginTop()
-      + Math.round(this.noteFontSize() * 1.45);
-    return height;
+  private navGap(): number {
+    return this.isCompact() ? PANEL_NAV_GAP_COMPACT : PANEL_NAV_GAP_NORMAL;
   }
 
-  private ledgerHeightEstimate(): number {
-    const w: number = Math.max(160, this.contentWidth());
-    const hintH: number = this.hintLineHeight();
-    const screenLines: number = this.textLines(
-      '留边按 3:2–19:10 的比例完整显示，四周留黑边，不拉伸画面。', w, this.hintFontSize());
-    const screenH: number = this.entryPadBottom() + this.screenHeight() + this.hintMarginTop() + hintH * screenLines;
-
-    const statusW: number = this.isNarrow()
-      ? w
-      : Math.max(100, w - (this.isCompact() ? 170 : 198) - this.refreshGap() - this.statusPadLeft());
-    const detailLines: number = this.textLines(this.refreshStateDetail, statusW, this.statusDetailSize());
-    const statusH: number = this.statusTitleLineHeight() + 2 + detailLines * this.statusDetailLineHeight();
-    const metricsH: number = 14 + this.currentLineHeight() + 2;
-    const topH: number = this.isNarrow()
-      ? metricsH + 8 + statusH
-      : Math.max(metricsH, statusH);
-    const refreshH: number = 1 + this.entryPadTop() + this.entryPadBottom() + topH + this.rateMarginTop()
-      + this.rateHeight() + this.refreshFootMarginTop() + this.refreshFootSize() + 5;
-
-    const statsH: number = this.statLabelSize() + 4 + 2 + this.statValueLineHeight();
-    const engineTopH: number = this.engineStacked()
-      ? statsH + 8 + this.actionHeight()
-      : Math.max(statsH, this.actionHeight());
-    const engineLines: number = this.textLines(
-      '实测来自引擎循环，可能高于屏幕刷新率；是否生效以“实测帧数”为准。', w, this.hintFontSize());
-    let engineH: number = 1 + this.entryPadTop() + this.entryPadBottom() + engineTopH
-      + this.engineHintMarginTop() + hintH * engineLines;
-    if (this.frameSchedulerOn) {
-      const alertText: string = '「实验帧率调度」已开启，可能造成卡顿；关闭后重新加载即可恢复。';
-      const alertW: number = this.isTiny() ? w - 28 : Math.max(80, w - 20 - 12 - 118);
-      const alertLines: number = this.textLines(alertText, alertW, this.alertLineSize());
-      let alertH: number = this.alertPadV() * 2 + Math.max(this.dangerHeight(), alertLines * this.alertLineHeight());
-      if (this.isTiny()) {
-        alertH += 8 + this.dangerHeight();
-      }
-      engineH += this.alertMarginTop() + alertH;
-    }
-
-    let backupH: number = 1 + this.entryPadTop();
-    if (this.isTiny()) {
-      const backupLines: number = this.textLines(this.backupHintText(), w, this.backupHintSize());
-      backupH += backupLines * this.backupHintLineHeight() + 8 + this.actionHeight();
-    } else {
-      const hintW: number = Math.max(100, w - 14 - 178);
-      const backupLines: number = this.textLines(this.backupHintText(), hintW, this.backupHintSize());
-      backupH += Math.max(backupLines * this.backupHintLineHeight(), this.actionHeight());
-    }
-
-    return screenH + refreshH + engineH + backupH;
-  }
-
-  private pagePadH(): number {
-    if (this.isTiny()) {
-      return PANEL_HPAD_TINY;
-    }
-    return this.isCompact() ? PANEL_HPAD_COMPACT : PANEL_HPAD_NORMAL;
-  }
-
-  private pagePadTop(): number {
-    return this.isCompact() ? PANEL_VPAD_TOP_COMPACT : PANEL_VPAD_TOP_NORMAL;
-  }
-
-  private pagePadBottom(): number {
-    return this.isCompact() ? PANEL_VPAD_BOTTOM_COMPACT : PANEL_VPAD_BOTTOM_NORMAL;
-  }
-
-  private coverWidth(): number {
-    if (this.isNarrow()) {
-      return PANEL_COVER_WIDTH_NARROW;
-    }
-    return this.isMedium() ? PANEL_COVER_WIDTH_MEDIUM : PANEL_COVER_WIDTH_NORMAL;
-  }
-
-  private spreadGap(): number {
-    if (this.isNarrow()) {
-      return PANEL_SPREAD_GAP_NARROW;
-    }
-    return this.isMedium() ? PANEL_SPREAD_GAP_MEDIUM : PANEL_SPREAD_GAP_NORMAL;
-  }
-
-  private spreadTop(): number {
-    return this.isCompact() ? 11 : 16;
-  }
-
-  private ledgerPadLeft(): number {
-    if (this.isNarrow()) {
-      return PANEL_LEDGER_PAD_NARROW;
-    }
-    return this.isMedium() ? PANEL_LEDGER_PAD_MEDIUM : PANEL_LEDGER_PAD_NORMAL;
-  }
-
-  private labelWidth(): number {
-    if (this.isNarrow()) {
-      return PANEL_LABEL_WIDTH_NARROW;
-    }
-    return this.isMedium() ? PANEL_LABEL_WIDTH_MEDIUM : PANEL_LABEL_WIDTH_NORMAL;
-  }
-
-  private entryGap(): number {
-    if (this.isNarrow()) {
-      return PANEL_ENTRY_GAP_NARROW;
-    }
-    return this.isMedium() ? PANEL_ENTRY_GAP_MEDIUM : PANEL_ENTRY_GAP_NORMAL;
-  }
-
-  private contentWidth(): number {
-    return this.panelWidth() - this.pagePadH() * 2 - this.coverWidth() - this.spreadGap()
-      - this.ledgerPadLeft() - this.labelWidth() - this.entryGap();
-  }
-
-  private engineStacked(): boolean {
-    return this.contentWidth() < PANEL_ENGINE_STACK_BELOW;
-  }
-
-  private headerPadBottom(): number {
-    return this.isCompact() ? 8 : 11;
-  }
-
-  private coverTitleSize(): number {
-    if (this.isUltraShort()) {
-      return 34;
-    }
-    if (this.isNarrow()) {
-      return PANEL_FS_COVER_NARROW;
-    }
-    if (this.isMedium() || this.isCompact()) {
-      return PANEL_FS_COVER_MEDIUM;
-    }
-    return PANEL_FS_COVER_NORMAL;
-  }
-
-  private coverTitleLineHeight(): number {
-    return Math.round(this.coverTitleSize() * 1.04);
-  }
-
-  private ledeFontSize(): number {
-    return this.isCompact() ? 12.5 : PANEL_FS_BODY;
-  }
-
-  private ledeLineHeight(): number {
-    return this.isCompact() ? 19 : 20.8;
-  }
-
-  private ledeMarginTop(): number {
-    return this.isCompact() ? 8 : 10;
-  }
-
-  private indexMarginTop(): number {
-    if (this.isUltraShort()) {
-      return 8;
-    }
-    return this.isCompact() ? 14 : 18;
-  }
-
-  private indexPadV(): number {
-    if (this.isUltraShort()) {
-      return 4;
-    }
-    return this.isCompact() ? 6 : 8;
-  }
-
-  private indexTitleSize(): number {
-    return this.isUltraShort() ? 12 : 13;
-  }
-
-  private indexTitleLineHeight(): number {
-    return Math.round(this.indexTitleSize() * 1.35);
-  }
-
-  private indexSubSize(): number {
-    return 10;
-  }
-
-  private indexSubLineHeight(): number {
-    return 14;
-  }
-
-  private indexHeight(): number {
-    return this.indexPadV() * 2 + this.indexTitleLineHeight();
-  }
-
-  private bottomMarginTop(): number {
-    return this.isUltraShort() ? 4 : 8;
-  }
-
-  private doneHeight(): number {
-    if (this.isUltraShort()) {
-      return 38;
-    }
-    return this.isCompact() ? 42 : 48;
-  }
-
-  private noteMarginTop(): number {
-    if (this.isUltraShort()) {
-      return 3;
-    }
-    return this.isCompact() ? 6 : 9;
-  }
-
-  private noteFontSize(): number {
-    return this.isCompact() ? 10 : 10.5;
-  }
-
-  private entryPadTop(): number {
-    return this.isCompact() ? 9 : 13;
-  }
-
-  private entryPadBottom(): number {
-    return this.isCompact() ? 9 : 12;
-  }
-
-  private labelTitleSize(): number {
-    if (this.isNarrow()) {
-      return PANEL_FS_ENTRY_NARROW;
-    }
-    if (this.isMedium() || this.isCompact()) {
-      return PANEL_FS_ENTRY_MEDIUM;
-    }
-    return PANEL_FS_ENTRY_NORMAL;
-  }
-
-  private labelTitleLineHeight(): number {
-    return this.labelTitleSize() + 4;
-  }
-
-  private labelSubSize(): number {
-    return this.isCompact() ? 10.3 : 10.5;
-  }
-
-  private labelSubLineHeight(): number {
-    return Math.round(this.labelSubSize() * 1.5);
-  }
-
-  private hintFontSize(): number {
-    return this.isCompact() ? PANEL_FS_HINT_COMPACT : PANEL_FS_HINT_NORMAL;
-  }
-
-  private hintLineHeight(): number {
-    return this.isCompact() ? 15.1 : 17;
-  }
-
-  private hintMarginTop(): number {
-    return this.isCompact() ? 5 : 8;
-  }
-
-  private screenHeight(): number {
-    return this.isCompact() ? 42 : 50;
-  }
-
-  private screenPadH(): number {
-    if (this.isUltraShort()) {
-      return 8;
-    }
-    return this.isCompact() ? 10 : 12;
-  }
-
-  private screenNameSize(): number {
-    return this.isNarrow() ? 15 : 16;
-  }
-
-  private screenDescSize(): number {
-    return this.isNarrow() ? 10 : 11;
-  }
-
-  private screenMarkSize(): number {
-    return this.isNarrow() ? 16 : 18;
-  }
-
-  private metricsGap(): number {
-    return this.isCompact() ? 10 : 14;
-  }
-
-  private currentSize(): number {
-    return this.isCompact() ? 40 : 48;
-  }
-
-  private currentLineHeight(): number {
-    return Math.round(this.currentSize() * 0.95);
-  }
-
-  private hzSize(): number {
-    return this.isCompact() ? 12 : 14;
-  }
-
-  private targetSize(): number {
-    return this.isCompact() ? 18 : 19;
-  }
-
-  private refreshGap(): number {
-    return this.isCompact() ? 13 : 17;
-  }
-
-  private statusPadLeft(): number {
-    return this.isCompact() ? 13 : 16;
-  }
-
-  private statusTitleSize(): number {
-    return this.isCompact() ? 15.5 : 17;
-  }
-
-  private statusTitleLineHeight(): number {
-    return this.isCompact() ? 20 : 22;
-  }
-
-  private statusDetailSize(): number {
-    return this.isCompact() ? 10.3 : 10.8;
-  }
-
-  private statusDetailLineHeight(): number {
-    return this.isCompact() ? 15 : 16.8;
-  }
-
-  private rateHeight(): number {
-    return this.isCompact() ? 36 : 40;
-  }
-
-  private rateFontSize(): number {
-    return this.isCompact() ? 12.5 : 13.5;
-  }
-
-  private rateMarginTop(): number {
-    return this.isCompact() ? 8 : 11;
-  }
-
-  private refreshFootSize(): number {
-    return this.isCompact() ? 10.2 : 10.7;
-  }
-
-  private refreshFootMarginTop(): number {
-    return this.isCompact() ? 5 : 8;
-  }
-
-  private statPadH(): number {
-    return this.isCompact() ? 12 : 17;
-  }
-
-  private statLabelSize(): number {
-    return this.isCompact() ? 10 : 10.3;
-  }
-
-  private statValueSize(): number {
-    return this.isCompact() ? 19 : 22;
-  }
-
-  private statValueLineHeight(): number {
-    return this.isCompact() ? 23 : 26;
-  }
-
-  private statDividerHeight(): number {
-    return this.statValueLineHeight() + this.statLabelSize() + 8;
-  }
-
-  private actionHeight(): number {
-    return this.isCompact() ? 30 : 32;
-  }
-
-  private actionFontSize(): number {
-    return this.isCompact() ? 10.4 : 10.8;
+  private navRowHeight(): number {
+    return this.isCompact() ? PANEL_ROW_HEIGHT_COMPACT : PANEL_ROW_HEIGHT_NORMAL;
   }
 
-  private actionGap(): number {
-    return this.isCompact() ? 5 : 6;
+  private navRowGap(): number {
+    return this.isCompact() ? PANEL_ROW_GAP_COMPACT : PANEL_ROW_GAP_NORMAL;
   }
 
-  private engineHintMarginTop(): number {
-    return this.isCompact() ? 5 : 8;
+  private titleFontSize(): number {
+    return this.isCompact() ? PANEL_TITLE_FS_COMPACT : PANEL_TITLE_FS_NORMAL;
   }
 
-  private alertMarginTop(): number {
-    return this.isCompact() ? 8 : 10;
+  private sectionFontSize(): number {
+    return this.isCompact() ? PANEL_SECTION_FS_COMPACT : PANEL_SECTION_FS_NORMAL;
   }
 
-  private alertPadV(): number {
-    return this.isCompact() ? 7 : 8;
+  private bodyFontSize(): number {
+    return this.isCompact() ? PANEL_BODY_FS_COMPACT : PANEL_BODY_FS_NORMAL;
   }
 
-  private alertLineSize(): number {
-    return this.isCompact() ? 10.4 : 10.8;
+  private navFontSize(): number {
+    return this.isCompact() ? PANEL_NAV_FS_COMPACT : PANEL_NAV_FS_NORMAL;
   }
 
-  private alertLineHeight(): number {
-    return this.isCompact() ? 15 : 16.7;
+  private footerButtonHeight(): number {
+    return this.isCompact() ? PANEL_FOOTER_BUTTON_H_COMPACT : PANEL_FOOTER_BUTTON_H;
   }
 
-  private dangerHeight(): number {
-    return this.isCompact() ? 32 : 34;
+  private detailPad(): number {
+    return this.isCompact() ? 12 : 18;
   }
 
-  private dangerFontSize(): number {
-    return this.isCompact() ? 10.4 : 10.8;
+  private detailContentWidth(): number {
+    const width: number = this.panelWidth() - this.pad() * 2 - this.navWidth()
+      - this.navGap() - this.detailPad() * 2;
+    return Math.max(120, width);
   }
 
-  private backupHintSize(): number {
-    return this.isCompact() ? 10.4 : 11;
+  private useWideOptions(): boolean {
+    return this.detailContentWidth() >= 360;
   }
 
-  private backupHintLineHeight(): number {
-    return this.isCompact() ? 15.1 : 17;
+  private canShowNavSummary(): boolean {
+    return !this.isCompact() && this.navWidth() >= 200;
   }
 
   // ==================== 显示值派生（只读） ====================
-
-  private isBackupStyle(styleKind: string): boolean {
-    return styleKind === 'export' || styleKind === 'import';
-  }
-
-  /** 普通操作是纸色描边；导出用苔绿实底（主操作），导入用暖金实底（次主操作但同样重要） */
-  private actionBackground(styleKind: string): ResourceColor {
-    if (styleKind === 'export') {
-      return $r('app.color.panel_moss_deep');
-    }
-    if (styleKind === 'import') {
-      return $r('app.color.panel_sun');
-    }
-    return $r('app.color.panel_button_light');
-  }
-
-  private actionBorder(styleKind: string): ResourceColor {
-    if (styleKind === 'export') {
-      return $r('app.color.panel_moss_deep');
-    }
-    if (styleKind === 'import') {
-      return $r('app.color.panel_amber');
-    }
-    return $r('app.color.panel_rule_strong');
-  }
-
-  private actionForeground(styleKind: string): ResourceColor {
-    if (styleKind === 'export') {
-      return $r('app.color.panel_on_moss');
-    }
-    if (styleKind === 'import') {
-      return $r('app.color.panel_ink');
-    }
-    return $r('app.color.panel_ink_soft');
-  }
 
   private isScreenOptionOn(value: string): boolean {
     if (value === 'fill') {
@@ -574,29 +157,95 @@ export struct SettingsPanel {
 
   private refreshStateColor(): ResourceColor {
     if (this.refreshStateTone === 'good') {
-      return $r('app.color.panel_moss');
+      return $r('app.color.panel_green_text');
     }
-    if (this.refreshStateTone === 'partial') {
-      return $r('app.color.panel_amber');
+    if (this.refreshStateTone === 'partial' || this.refreshStateTone === 'bad') {
+      return $r('app.color.panel_warn_orange');
     }
-    if (this.refreshStateTone === 'bad') {
-      return $r('app.color.panel_red');
-    }
-    return $r('app.color.panel_ink_soft');
+    return $r('app.color.panel_info_blue');
+  }
+
+  private refreshDetailText(): string {
+    return this.refreshStateDetail.length > 0 ? this.refreshStateDetail : '当前没有可显示的刷新率状态。';
   }
 
   private supportedHzText(): string {
     return this.supportedText.length > 0 ? this.supportedText : '读取中…';
   }
 
-  private backupHintText(): string {
-    if (this.backupHint.length > 0) {
-      return this.backupHint;
+  private navSummary(index: number): string {
+    if (index === 0) {
+      return this.isFillScreen ? '铺满' : '留边';
     }
+    if (index === 1) {
+      return this.expectedLabel;
+    }
+    if (index === 2) {
+      return this.frameSchedulerOn ? '调度开启' : this.engineFrameRate;
+    }
+    return this.backupBusy ? '处理中' : '';
+  }
+
+  private sectionTitle(): string {
+    if (this.section === 0) {
+      return '画面';
+    }
+    if (this.section === 1) {
+      return '期望刷新率';
+    }
+    if (this.section === 2) {
+      return '引擎帧率';
+    }
+    return '数据备份';
+  }
+
+  private sectionSubtitle(): string {
+    if (this.section === 0) {
+      return '选择游戏画面的铺满或留边方式。';
+    }
+    if (this.section === 1) {
+      return '向系统声明期望刷新率；是否生效以当前屏幕与系统策略为准。';
+    }
+    if (this.section === 2) {
+      return 'GP-Next 的帧率上限、实验调度与实测帧数。';
+    }
+    return '导出或导入全部存档与模组数据。';
+  }
+
+  private backupDescription(): string {
     return '导出全部存档与模组数据；导入时只替换备份里已有的项目，不影响其他数据。';
   }
 
+  private engineStatColor(index: number): ResourceColor {
+    if (index === 1) {
+      return this.frameSchedulerOn ? $r('app.color.panel_warn_orange') : $r('app.color.panel_green_text');
+    }
+    if (index === 2) {
+      return $r('app.color.panel_green_text');
+    }
+    return $r('app.color.panel_text_primary');
+  }
+
+  private backupButtonBg(kind: string): ResourceColor {
+    return kind === 'export' ? $r('app.color.panel_export_bg') : $r('app.color.panel_import_bg');
+  }
+
+  private backupButtonBorder(kind: string): ResourceColor {
+    return kind === 'export' ? $r('app.color.panel_export_border') : $r('app.color.panel_import_border');
+  }
+
+  private backupButtonText(kind: string): ResourceColor {
+    return kind === 'export' ? $r('app.color.panel_export_text') : $r('app.color.panel_import_text');
+  }
+
   // ==================== 动作转发 ====================
+
+  private selectSection(index: number): void {
+    if (this.section !== index) {
+      this.section = index;
+      this.detailScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    }
+  }
 
   private selectScreen(value: string): void {
     if (value === 'fill') {
@@ -632,391 +281,304 @@ export struct SettingsPanel {
     }
   }
 
-  private scrollToSection(index: number): void {
-    this.ledgerScroller.scrollToIndex(index, true, ScrollAlign.START);
-  }
-
   // ==================== 页头 ====================
 
   @Builder
   headerBar() {
     Row() {
-      Row({ space: 8 }) {
-        Image($r('app.media.startIcon'))
-          .width(23)
-          .height(23)
-          .objectFit(ImageFit.Cover)
-          .border({ width: 1, color: $r('app.color.panel_rule_strong') })
-          .borderRadius(3)
-        Text('GARDENDLESS')
-          .fontSize(13)
+      Row({ space: 11 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.ic_tune'))
+            .width(this.isCompact() ? 19 : 22)
+            .height(this.isCompact() ? 19 : 22)
+            .objectFit(ImageFit.Contain)
+        }
+        .width(this.isCompact() ? 30 : 38)
+        .height(this.isCompact() ? 30 : 38)
+        .backgroundColor($r('app.color.panel_info_blue_deep'))
+        .borderRadius(this.isCompact() ? 6 : 8)
+
+        Text('设置')
+          .fontSize(this.titleFontSize())
           .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.panel_ink'))
-          .letterSpacing(0.8)
-        Row()
-          .width(1)
-          .height(12)
-          .backgroundColor($r('app.color.panel_rule_strong'))
-        Text('壳层设置')
-          .fontSize(12)
-          .fontColor($r('app.color.panel_ink_soft'))
-          .letterSpacing(0.2)
+          .fontColor($r('app.color.panel_title'))
+          .lineHeight(this.isCompact() ? 26 : 32)
       }
       .alignItems(VerticalAlign.Center)
+      .layoutWeight(1)
 
-      Blank()
-
-      if (!this.isTiny()) {
-        Text('长按 GP 按钮打开')
-          .fontSize(11)
-          .fontColor($r('app.color.panel_muted'))
-          .letterSpacing(0.2)
-          .margin({ right: 13 })
+      Button({ type: ButtonType.Circle, stateEffect: true }) {
+        Image($r('app.media.ic_close'))
+          .width(this.isCompact() ? 15 : 17)
+          .height(this.isCompact() ? 15 : 17)
+          .objectFit(ImageFit.Contain)
       }
-
-      Button({ type: ButtonType.Normal, stateEffect: true }) {
-        Row({ space: 5 }) {
-          Text('关闭')
-            .fontSize(11.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.panel_ink_soft'))
-          Text('✕')
-            .fontSize(16)
-            .fontColor($r('app.color.panel_ink_soft'))
-        }
-        .alignItems(VerticalAlign.Center)
-      }
-      .height(36)
-      .padding({ left: 8, right: 4 })
-      .backgroundColor(Color.Transparent)
-      .borderRadius(0)
+      .width(this.isCompact() ? 32 : 38)
+      .height(this.isCompact() ? 32 : 38)
+      .padding(0)
+      .backgroundColor($r('app.color.panel_danger_red'))
+      .border({ width: 1, color: $r('app.color.panel_danger_border') })
       .accessibilityText('关闭设置')
       .onClick(() => { this.onClose(); })
     }
     .width('100%')
     .alignItems(VerticalAlign.Center)
-    .padding({ bottom: this.headerPadBottom() })
-    .border({ width: { bottom: 1 }, color: $r('app.color.panel_ink') })
-    .margin({ bottom: this.spreadTop() })
+    .padding({
+      left: this.pad(),
+      right: this.pad(),
+      top: this.isCompact() ? 10 : 18,
+      bottom: this.isCompact() ? 8 : 14
+    })
   }
 
-  // ==================== 左封面 ====================
+  // ==================== 左侧分类列表 ====================
 
   @Builder
-  coverIndexButton(title: string, sub: string, index: number) {
+  navRow(index: number, title: string, icon: Resource) {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
-      Row({ space: 8 }) {
+      Row({ space: 9 }) {
+        Image(icon)
+          .width(this.isCompact() ? 16 : 18)
+          .height(this.isCompact() ? 16 : 18)
+          .objectFit(ImageFit.Contain)
+          .opacity(this.section === index ? 1 : 0.82)
+
         Text(title)
-          .fontSize(this.indexTitleSize())
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.panel_ink'))
-          .lineHeight(this.indexTitleLineHeight())
-          .layoutWeight(1)
-        Text(sub)
-          .fontSize(this.indexSubSize())
-          .fontColor($r('app.color.panel_muted'))
-          .lineHeight(this.indexSubLineHeight())
-          .maxLines(1)
+          .fontSize(this.navFontSize())
+          .fontWeight(this.section === index ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor($r('app.color.panel_text_primary'))
+          .lineHeight(this.navFontSize() + 5)
+
+        if (this.canShowNavSummary()) {
+          Blank()
+          Text(this.navSummary(index))
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.section === index
+              ? $r('app.color.panel_green_text')
+              : $r('app.color.panel_text_muted'))
+            .lineHeight(16)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .height(this.indexHeight())
-    .padding({ left: 2, right: 0 })
-    .backgroundColor(Color.Transparent)
-    .border({ width: { top: 1 }, color: $r('app.color.panel_rule') })
-    .borderRadius(0)
-    .accessibilityText(title + '，' + sub)
-    .onClick(() => { this.scrollToSection(index); })
+    .height(this.navRowHeight())
+    .padding({ left: this.isCompact() ? 10 : 12, right: this.isCompact() ? 8 : 10 })
+    .backgroundColor(this.section === index
+      ? $r('app.color.panel_selected_bg')
+      : $r('app.color.panel_row_bg'))
+    .border({
+      width: 1,
+      color: this.section === index
+        ? $r('app.color.panel_selected_border')
+        : $r('app.color.panel_row_bg')
+    })
+    .borderRadius(8)
+    .accessibilityText(title + (this.section === index ? '，当前选中' : ''))
+    .onClick(() => { this.selectSection(index); })
   }
 
   @Builder
-  coverColumn() {
-    Column() {
-      Text('设置')
-        .fontFamily(PANEL_SERIF_FAMILY)
-        .fontSize(this.coverTitleSize())
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.panel_ink'))
-        .lineHeight(this.coverTitleLineHeight())
-        .letterSpacing(1.5)
-
-      if (!this.isUltraShort()) {
-        Text('画面、刷新率与引擎帧率。')
-          .fontSize(this.ledeFontSize())
-          .fontColor($r('app.color.panel_ink_soft'))
-          .lineHeight(this.ledeLineHeight())
-          .margin({ top: this.ledeMarginTop() })
-      }
-
-      Column() {
-        this.coverIndexButton('画面', '显示比例', 0)
-        this.coverIndexButton('期望刷新率', '系统声明', 1)
-        this.coverIndexButton('引擎帧率', 'GP-Next', 2)
-        this.coverIndexButton('数据备份', '存档与模组', 3)
+  navList() {
+    Scroll(this.navScroller) {
+      Column({ space: this.navRowGap() }) {
+        this.navRow(0, '画面', $r('app.media.ic_display'))
+        this.navRow(1, '期望刷新率', $r('app.media.ic_refresh'))
+        this.navRow(2, '引擎帧率', $r('app.media.ic_engine'))
+        this.navRow(3, '数据备份', $r('app.media.ic_backup'))
       }
       .width('100%')
-      .margin({ top: this.indexMarginTop() })
-      .border({ width: { bottom: 1 }, color: $r('app.color.panel_rule') })
-
-      Blank()
-
-      Column() {
-        Button({ type: ButtonType.Normal, stateEffect: true }) {
-          Row() {
-            Text('完成并返回游戏')
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.panel_on_moss'))
-              .letterSpacing(1)
-            Blank()
-            Text('→')
-              .fontSize(17)
-              .fontColor($r('app.color.panel_on_moss'))
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-        }
-        .width('100%')
-        .height(this.doneHeight())
-        .padding({ left: 17, right: 14 })
-        .backgroundColor($r('app.color.panel_moss_deep'))
-        .borderRadius(0)
-        .accessibilityText('完成并返回游戏')
-        .onClick(() => { this.onClose(); })
-
-        Row({ space: 6 }) {
-          Text('✓')
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.panel_moss'))
-          Text('选项更改后即时保存')
-            .fontSize(this.noteFontSize())
-            .fontColor($r('app.color.panel_muted'))
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-        .margin({ top: this.noteMarginTop() })
-      }
-      .width('100%')
-      .margin({ top: this.bottomMarginTop() })
+      .alignItems(HorizontalAlign.Start)
     }
-    .width(this.coverWidth())
+    .width('100%')
     .height('100%')
-    .alignItems(HorizontalAlign.Start)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.None)
+    .align(Alignment.TopStart)
   }
 
-  // ==================== 账本公共：标签 / 按钮 ====================
+  // ==================== 详情卡：通用标题与按钮 ====================
 
   @Builder
-  entryLabel(title: string, sub: string) {
+  sectionHeader() {
     Column() {
-      Text(title)
-        .fontFamily(PANEL_SERIF_FAMILY)
-        .fontSize(this.labelTitleSize())
+      Text(this.sectionTitle())
+        .fontSize(this.sectionFontSize())
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.panel_ink'))
-        .lineHeight(this.labelTitleLineHeight())
-        .letterSpacing(0.7)
-      Text(sub)
-        .fontSize(this.labelSubSize())
-        .fontColor($r('app.color.panel_muted'))
-        .lineHeight(this.labelSubLineHeight())
-        .margin({ top: 1 })
+        .fontColor($r('app.color.panel_green_text'))
+        .lineHeight(this.isCompact() ? 24 : 28)
+
+      Text(this.sectionSubtitle())
+        .fontSize(PANEL_SMALL_FS)
+        .fontColor($r('app.color.panel_text_secondary'))
+        .lineHeight(17)
+        .margin({ top: 4 })
+
+      Divider()
+        .strokeWidth(1)
+        .color($r('app.color.panel_divider'))
+        .margin({
+          top: this.isCompact() ? 8 : 11,
+          bottom: this.isCompact() ? 10 : 14
+        })
     }
-    .width(this.labelWidth())
+    .width('100%')
     .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
-  lineActionButton(label: string, icon: string, action: string, styleKind: string) {
+  secondaryAction(label: string, action: string) {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
-      Row({ space: 5 }) {
-        if (icon.length > 0) {
-          Text(icon)
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.actionForeground(styleKind))
-        }
-        Text(label)
-          .fontSize(this.actionFontSize())
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.actionForeground(styleKind))
-      }
-      .alignItems(VerticalAlign.Center)
+      Text(label)
+        .fontSize(this.isCompact() ? 12 : 12.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.panel_text_primary'))
+        .lineHeight(18)
     }
-    .height(this.actionHeight())
-    .padding({ left: 9, right: 9 })
-    .backgroundColor(this.actionBackground(styleKind))
-    .border({ width: 1, color: this.actionBorder(styleKind) })
-    .borderRadius(0)
-    .opacity(this.isBackupStyle(styleKind) && this.backupBusy ? 0.42 : 1)
-    .enabled(!(this.isBackupStyle(styleKind) && this.backupBusy))
+    .height(this.isCompact() ? 32 : 34)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor($r('app.color.panel_control_bg'))
+    .border({ width: 1, color: $r('app.color.panel_control_border') })
+    .borderRadius(6)
     .onClick(() => { this.handleLineAction(action); })
   }
 
-  @Builder
-  gpNextLink() {
-    Button({ type: ButtonType.Normal, stateEffect: true }) {
-      Row({ space: 4 }) {
-        Text('打开 GP-Next 设置')
-          .fontSize(this.actionFontSize())
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.panel_moss_deep'))
-        Text('↗')
-          .fontSize(12)
-          .fontColor($r('app.color.panel_moss_deep'))
-      }
-      .alignItems(VerticalAlign.Center)
-    }
-    .height(this.actionHeight())
-    .padding({ left: 2, right: 2 })
-    .backgroundColor(Color.Transparent)
-    .border({ width: { bottom: 1 }, color: $r('app.color.panel_link_rule') })
-    .borderRadius(0)
-    .onClick(() => { this.onOpenGpNext(); })
-  }
-
-  // ==================== 条目一：画面 ====================
+  // ==================== 详情一：画面 ====================
 
   @Builder
-  screenOption(value: string, title: string, sub: string, isFit: boolean) {
+  screenOption(value: string, title: string, desc: string) {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
-      Row({ space: this.isNarrow() ? 6 : 9 }) {
+      Row({ space: 8 }) {
         Stack({ alignContent: Alignment.Center }) {
           Row()
             .width('100%')
-            .height(isFit ? 15 : 24)
-            .backgroundColor($r('app.color.panel_moss'))
+            .height(value === 'fill' ? 22 : 13)
+            .backgroundColor(this.isScreenOptionOn(value)
+              ? $r('app.color.panel_primary')
+              : $r('app.color.panel_text_muted'))
+            .borderRadius(1)
         }
-        .width(36)
-        .height(24)
-        .backgroundColor(isFit ? $r('app.color.panel_ink') : $r('app.color.panel_paper_deep'))
-        .border({ width: 1, color: $r('app.color.panel_rule_strong') })
-        .clip(true)
+        .width(32)
+        .height(22)
+        .backgroundColor($r('app.color.panel_control_bg'))
+        .border({
+          width: 1,
+          color: this.isScreenOptionOn(value)
+            ? $r('app.color.panel_primary')
+            : $r('app.color.panel_control_border')
+        })
+        .borderRadius(2)
 
-        if (this.isNarrow()) {
-          Column() {
-            Text(title)
-              .fontSize(this.screenNameSize())
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.panel_ink'))
-              .lineHeight(this.screenNameSize() + 3)
-            Text(sub)
-              .fontSize(this.screenDescSize())
-              .fontColor($r('app.color.panel_muted'))
-              .lineHeight(this.screenDescSize() + 3)
-              .maxLines(1)
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-        } else {
-          Row({ space: 8 }) {
-            Text(title)
-              .fontSize(this.screenNameSize())
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.panel_ink'))
-              .lineHeight(this.screenNameSize() + 3)
-            Text(sub)
-              .fontSize(this.screenDescSize())
-              .fontColor($r('app.color.panel_muted'))
-              .lineHeight(this.screenDescSize() + 3)
-              .maxLines(1)
-          }
-          .alignItems(VerticalAlign.Center)
-          .layoutWeight(1)
+        Column({ space: 2 }) {
+          Text(title)
+            .fontSize(this.isCompact() ? 14 : 15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.panel_text_primary'))
+            .lineHeight(20)
+          Text(desc)
+            .fontSize(11)
+            .fontColor($r('app.color.panel_text_secondary'))
+            .lineHeight(15)
+            .maxLines(1)
         }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
 
-        Stack({ alignContent: Alignment.Center }) {
-          if (this.isScreenOptionOn(value)) {
+        if (this.isScreenOptionOn(value)) {
+          Stack({ alignContent: Alignment.Center }) {
             Text('✓')
               .fontSize(11)
               .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.panel_ink'))
+              .fontColor($r('app.color.panel_on_bright_green'))
+              .lineHeight(14)
           }
+          .width(18)
+          .height(18)
+          .borderRadius(9)
+          .backgroundColor($r('app.color.panel_primary'))
         }
-        .width(this.screenMarkSize())
-        .height(this.screenMarkSize())
-        .borderRadius(this.screenMarkSize() / 2)
-        .backgroundColor(this.isScreenOptionOn(value) ? $r('app.color.panel_sun') : Color.Transparent)
-        .border({
-          width: 1,
-          color: this.isScreenOptionOn(value) ? $r('app.color.panel_ink') : $r('app.color.panel_rule_strong')
-        })
       }
       .width('100%')
-      .padding({ left: this.screenPadH(), right: this.screenPadH() })
       .alignItems(VerticalAlign.Center)
     }
-    .layoutWeight(1)
-    .height(this.screenHeight())
-    .padding(0)
-    .backgroundColor(this.isScreenOptionOn(value) ? $r('app.color.panel_option_soft') : Color.Transparent)
-    .border({ width: { bottom: this.isScreenOptionOn(value) ? 3 : 0 }, color: $r('app.color.panel_moss') })
-    .borderRadius(0)
-    .accessibilityText(title + '，' + sub)
+    .width('100%')
+    .height(this.isCompact() ? 50 : 58)
+    .padding({ left: 10, right: 9 })
+    .backgroundColor(this.isScreenOptionOn(value)
+      ? $r('app.color.panel_selected_bg')
+      : $r('app.color.panel_control_bg'))
+    .border({
+      width: 1,
+      color: this.isScreenOptionOn(value)
+        ? $r('app.color.panel_selected_border')
+        : $r('app.color.panel_control_border')
+    })
+    .borderRadius(8)
+    .accessibilityText(title + '，' + desc)
     .onClick(() => { this.selectScreen(value); })
   }
 
   @Builder
-  screenEntry() {
+  screenSection() {
     Column() {
-      Row({ space: this.entryGap() }) {
-        this.entryLabel('画面', '显示比例')
-        Column() {
+      if (this.useWideOptions()) {
+        Row({ space: 10 }) {
           Row() {
-            this.screenOption('fill', '铺满', '填满整个屏幕', false)
-            Divider()
-              .vertical(true)
-              .strokeWidth(1)
-              .color($r('app.color.panel_rule_strong'))
-              .height(this.screenHeight())
-            this.screenOption('fit', '留边', '按比例保留黑边', true)
+            this.screenOption('fill', '铺满', '填满整个屏幕')
           }
-          .width('100%')
-          .backgroundColor($r('app.color.panel_option_bg'))
-          .border({ width: 1, color: $r('app.color.panel_rule_strong') })
-          .alignItems(VerticalAlign.Center)
+          .layoutWeight(1)
 
-          Text('留边按 3:2–19:10 的比例完整显示，四周留黑边，不拉伸画面。')
-            .fontSize(this.hintFontSize())
-            .fontColor($r('app.color.panel_muted'))
-            .lineHeight(this.hintLineHeight())
-            .margin({ top: this.hintMarginTop() })
+          Row() {
+            this.screenOption('fit', '留边', '按比例保留黑边')
+          }
+          .layoutWeight(1)
         }
-        .layoutWeight(1)
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+      } else {
+        Column({ space: 8 }) {
+          this.screenOption('fill', '铺满', '填满整个屏幕')
+          this.screenOption('fit', '留边', '按比例保留黑边')
+        }
+        .width('100%')
         .alignItems(HorizontalAlign.Start)
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Top)
-      .padding({ bottom: this.entryPadBottom() })
+
+      Text('留边按 3:2–19:10 的比例完整显示，四周留黑边，不拉伸画面。')
+        .fontSize(this.bodyFontSize())
+        .fontColor($r('app.color.panel_text_secondary'))
+        .lineHeight(this.isCompact() ? 18 : 20)
+        .margin({ top: 10 })
     }
     .width('100%')
+    .alignItems(HorizontalAlign.Start)
   }
 
-  // ==================== 条目二：期望刷新率 ====================
+  // ==================== 详情二：期望刷新率 ====================
 
   @Builder
-  refreshMetrics() {
-    Row({ space: this.metricsGap() }) {
-      Column() {
+  refreshMetricsBlock() {
+    Row({ space: 12 }) {
+      Column({ space: 1 }) {
         Text('当前屏幕')
-          .fontSize(10.5)
-          .fontColor($r('app.color.panel_muted'))
-          .lineHeight(14)
+          .fontSize(PANEL_SMALL_FS)
+          .fontColor($r('app.color.panel_text_muted'))
+          .lineHeight(16)
         Row({ space: 4 }) {
           Text(this.currentRefresh.toString())
-            .fontSize(this.currentSize())
-            .fontWeight(FontWeight.Normal)
-            .fontColor($r('app.color.panel_ink'))
-            .lineHeight(this.currentLineHeight())
+            .fontSize(this.isCompact() ? 32 : 38)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.panel_text_primary'))
+            .lineHeight(this.isCompact() ? 36 : 42)
           Text('Hz')
-            .fontSize(this.hzSize())
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.panel_muted'))
-            .lineHeight(this.hzSize() + 3)
-            .margin({ bottom: 6 })
+            .fontSize(12)
+            .fontColor($r('app.color.panel_text_muted'))
+            .lineHeight(18)
+            .margin({ bottom: this.isCompact() ? 3 : 5 })
         }
         .alignItems(VerticalAlign.Bottom)
       }
@@ -1024,251 +586,149 @@ export struct SettingsPanel {
 
       Text('→')
         .fontSize(18)
-        .fontColor($r('app.color.panel_rule_strong'))
-        .margin({ top: 12 })
+        .fontColor($r('app.color.panel_text_muted'))
+        .lineHeight(22)
+        .margin({ top: 18 })
 
-      Column() {
+      Column({ space: 1 }) {
         Text('期望值')
-          .fontSize(10.5)
-          .fontColor($r('app.color.panel_muted'))
-          .lineHeight(14)
+          .fontSize(PANEL_SMALL_FS)
+          .fontColor($r('app.color.panel_text_muted'))
+          .lineHeight(16)
         Text(this.expectedLabel)
-          .fontSize(this.targetSize())
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.panel_moss_deep'))
-          .lineHeight(this.targetSize() + 6)
+          .fontSize(this.isCompact() ? 20 : 24)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.panel_green_text'))
+          .lineHeight(this.isCompact() ? 24 : 30)
       }
       .alignItems(HorizontalAlign.Start)
     }
+    .width('100%')
     .alignItems(VerticalAlign.Center)
   }
 
   @Builder
   refreshStatusBlock() {
-    Column() {
-      Text(this.refreshStateTitle)
-        .fontFamily(PANEL_SERIF_FAMILY)
-        .fontSize(this.statusTitleSize())
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.refreshStateColor())
-        .lineHeight(this.statusTitleLineHeight())
-        .letterSpacing(0.4)
-      Text(this.refreshStateDetail)
-        .fontSize(this.statusDetailSize())
-        .fontColor($r('app.color.panel_muted'))
-        .lineHeight(this.statusDetailLineHeight())
-        .margin({ top: 2 })
+    Column({ space: 3 }) {
+      Row({ space: 6 }) {
+        Row()
+          .width(6)
+          .height(6)
+          .borderRadius(3)
+          .backgroundColor(this.refreshStateColor())
+        Text(this.refreshStateTitle)
+          .fontSize(this.isCompact() ? 14 : 15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.refreshStateColor())
+          .lineHeight(this.isCompact() ? 19 : 21)
+      }
+      .alignItems(VerticalAlign.Center)
+
+      Text(this.refreshDetailText())
+        .fontSize(this.bodyFontSize())
+        .fontColor($r('app.color.panel_text_primary'))
+        .lineHeight(this.isCompact() ? 18 : 20)
     }
+    .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .margin({ top: 10 })
   }
 
   @Builder
-  rateButton(label: string, value: string) {
+  rateOption(value: string, label: string) {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
       Text(label)
-        .fontSize(this.rateFontSize())
-        .fontWeight(FontWeight.Medium)
+        .fontSize(this.isCompact() ? 13 : 14)
+        .fontWeight(this.isRateOptionOn(value) ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.isRateOptionOn(value)
-          ? $r('app.color.panel_on_moss_soft')
-          : $r('app.color.panel_ink_soft'))
-        .letterSpacing(0.35)
+          ? $r('app.color.panel_text_primary')
+          : $r('app.color.panel_text_secondary'))
+        .lineHeight(20)
     }
     .layoutWeight(1)
-    .height(this.rateHeight() - 2)
+    .height(this.isCompact() ? 36 : 40)
     .padding(0)
-    .backgroundColor(this.isRateOptionOn(value) ? $r('app.color.panel_moss_deep') : Color.Transparent)
-    .borderRadius(0)
-    .accessibilityText(label)
+    .backgroundColor(this.isRateOptionOn(value)
+      ? $r('app.color.panel_selected_bg')
+      : $r('app.color.panel_control_bg'))
+    .border({
+      width: 1,
+      color: this.isRateOptionOn(value)
+        ? $r('app.color.panel_selected_border')
+        : $r('app.color.panel_control_border')
+    })
+    .borderRadius(6)
+    .accessibilityText('期望刷新率：' + label)
     .onClick(() => { this.selectRefresh(value); })
   }
 
   @Builder
-  rateChoices() {
-    Row() {
-      this.rateButton('关闭', 'off')
-      Divider()
-        .vertical(true)
-        .strokeWidth(1)
-        .color($r('app.color.panel_rule_strong'))
-        .height(this.rateHeight() - 2)
-      this.rateButton('60', '60')
-      Divider()
-        .vertical(true)
-        .strokeWidth(1)
-        .color($r('app.color.panel_rule_strong'))
-        .height(this.rateHeight() - 2)
-      this.rateButton('120', '120')
-      Divider()
-        .vertical(true)
-        .strokeWidth(1)
-        .color($r('app.color.panel_rule_strong'))
-        .height(this.rateHeight() - 2)
-      this.rateButton('最高', 'max')
-    }
-    .width('100%')
-    .height(this.rateHeight())
-    .backgroundColor($r('app.color.panel_paper_light'))
-    .border({ width: 1, color: $r('app.color.panel_rule_strong') })
-    .margin({ top: this.rateMarginTop() })
-  }
-
-  @Builder
-  refreshFoot() {
-    Row() {
-      Text() {
-        Span('屏幕档位：')
-        Span(this.supportedHzText())
-          .fontColor($r('app.color.panel_ink_soft'))
-          .fontWeight(FontWeight.Medium)
-      }
-      .fontSize(this.refreshFootSize())
-      .fontColor($r('app.color.panel_muted'))
-      .lineHeight(this.refreshFootSize() + 5)
-
-      Blank()
-
-      Text('仅声明期望，不锁帧')
-        .fontSize(this.refreshFootSize())
-        .fontColor($r('app.color.panel_muted'))
-        .lineHeight(this.refreshFootSize() + 5)
-    }
-    .width('100%')
-    .alignItems(VerticalAlign.Center)
-    .margin({ top: this.refreshFootMarginTop() })
-  }
-
-  @Builder
-  refreshEntry() {
+  refreshSection() {
     Column() {
-      Divider()
-        .strokeWidth(1)
-        .color($r('app.color.panel_rule'))
-        .width('100%')
-
-      Row({ space: this.entryGap() }) {
-        this.entryLabel('期望刷新率', '系统声明')
-
-        Column() {
-          if (this.isNarrow()) {
-            Column() {
-              this.refreshMetrics()
-              Column() {
-                this.refreshStatusBlock()
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-              .margin({ top: 8 })
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-          } else {
-            Row() {
-              this.refreshMetrics()
-              Column() {
-                this.refreshStatusBlock()
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-              .margin({ left: this.refreshGap() })
-              .padding({ left: this.statusPadLeft() })
-              .border({ width: { left: 1 }, color: $r('app.color.panel_rule') })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-          }
-
-          this.rateChoices()
-          this.refreshFoot()
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+      Column() {
+        this.refreshMetricsBlock()
+        this.refreshStatusBlock()
       }
       .width('100%')
-      .alignItems(VerticalAlign.Top)
-      .padding({ top: this.entryPadTop(), bottom: this.entryPadBottom() })
+      .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+      .backgroundColor($r('app.color.panel_row_bg'))
+      .border({ width: 1, color: $r('app.color.panel_control_border') })
+      .borderRadius(8)
+      .alignItems(HorizontalAlign.Start)
+
+      Row({ space: 6 }) {
+        this.rateOption('off', '关闭')
+        this.rateOption('60', '60')
+        this.rateOption('120', '120')
+        this.rateOption('max', '最高')
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .margin({ top: this.isCompact() ? 10 : 12 })
+
+      Column({ space: 3 }) {
+        Text() {
+          Span('屏幕档位：')
+          Span(this.supportedHzText())
+            .fontColor($r('app.color.panel_text_primary'))
+            .fontWeight(FontWeight.Medium)
+        }
+        .fontSize(PANEL_SMALL_FS)
+        .fontColor($r('app.color.panel_text_muted'))
+        .lineHeight(17)
+
+        Text('仅声明期望，不锁帧')
+          .fontSize(PANEL_SMALL_FS)
+          .fontColor($r('app.color.panel_info_blue'))
+          .lineHeight(17)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .margin({ top: 9 })
     }
     .width('100%')
-  }
-
-  // ==================== 条目三：引擎帧率 ====================
-
-  @Builder
-  engineStat(label: string, value: string, measured: boolean) {
-    Column() {
-      Text(label)
-        .fontSize(this.statLabelSize())
-        .fontColor($r('app.color.panel_muted'))
-        .lineHeight(this.statLabelSize() + 4)
-      Text(value)
-        .fontSize(this.statValueSize())
-        .fontWeight(FontWeight.Medium)
-        .fontColor(measured ? $r('app.color.panel_moss') : $r('app.color.panel_ink'))
-        .lineHeight(this.statValueLineHeight())
-        .margin({ top: 2 })
-        .maxLines(1)
-    }
     .alignItems(HorizontalAlign.Start)
   }
 
-  @Builder
-  engineStats() {
-    Row() {
-      Column() {
-        this.engineStat('帧率上限', this.engineFrameRate, false)
-      }
-      .padding({ left: 0, right: this.statPadH() })
-
-      Divider()
-        .vertical(true)
-        .strokeWidth(1)
-        .color($r('app.color.panel_rule'))
-        .height(this.statDividerHeight())
-
-      Column() {
-        this.engineStat('实验调度', this.schedulerFrameRate, false)
-      }
-      .padding({ left: this.statPadH(), right: this.statPadH() })
-
-      Divider()
-        .vertical(true)
-        .strokeWidth(1)
-        .color($r('app.color.panel_rule'))
-        .height(this.statDividerHeight())
-
-      Column() {
-        this.engineStat('实测帧数', this.engineFpsMeasured, true)
-      }
-      .padding({ left: this.statPadH(), right: 0 })
-    }
-    .alignItems(VerticalAlign.Center)
-  }
+  // ==================== 详情三：引擎帧率 ====================
 
   @Builder
-  engineTools() {
-    Row({ space: this.actionGap() }) {
-      this.lineActionButton('重新读取', '↻', 'refresh-engine', 'normal')
-      this.lineActionButton('设为不限', '', 'force-unlimited', 'normal')
-      this.gpNextLink()
-    }
-    .alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  schedulerAlertLine() {
-    Row({ space: 6 }) {
-      Text('!')
-        .fontSize(14)
+  engineStat(index: number, label: string, value: string) {
+    Column({ space: 3 }) {
+      Text(label)
+        .fontSize(PANEL_SMALL_FS)
+        .fontColor($r('app.color.panel_text_muted'))
+        .lineHeight(16)
+      Text(value)
+        .fontSize(this.isCompact() ? 15 : 17)
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.panel_red'))
-        .lineHeight(this.alertLineHeight())
-      Text('「实验帧率调度」已开启，可能造成卡顿；关闭后重新加载即可恢复。')
-        .fontSize(this.alertLineSize())
-        .fontColor($r('app.color.panel_alert_text'))
-        .lineHeight(this.alertLineHeight())
-        .layoutWeight(1)
+        .fontColor(this.engineStatColor(index))
+        .lineHeight(this.isCompact() ? 21 : 24)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
-    .width('100%')
-    .alignItems(VerticalAlign.Top)
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -1277,195 +737,285 @@ export struct SettingsPanel {
       Row({ space: 5 }) {
         Text('↻')
           .fontSize(12)
-          .fontColor($r('app.color.panel_on_red'))
+          .fontColor($r('app.color.panel_danger_text'))
+          .lineHeight(18)
         Text('关闭并重新加载')
-          .fontSize(this.dangerFontSize())
+          .fontSize(this.isCompact() ? 11.5 : 12)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.panel_on_red'))
+          .fontColor($r('app.color.panel_danger_text'))
+          .lineHeight(18)
       }
       .alignItems(VerticalAlign.Center)
     }
-    .height(this.dangerHeight())
-    .padding({ left: 11, right: 11 })
-    .backgroundColor($r('app.color.panel_red'))
-    .borderRadius(0)
+    .height(this.isCompact() ? 30 : 32)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor($r('app.color.panel_danger_bg'))
+    .border({ width: 1, color: $r('app.color.panel_danger_border') })
+    .borderRadius(6)
     .accessibilityText('关闭实验帧率调度并重新加载')
     .onClick(() => { this.onDisableScheduler(); })
   }
 
   @Builder
-  engineAlert() {
-    if (this.isTiny()) {
-      Column() {
-        this.schedulerAlertLine()
-        Row() {
-          this.disableSchedulerButton()
-        }
-        .width('100%')
-        .margin({ top: 8 })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .margin({ top: this.alertMarginTop() })
-      .padding({ left: 10, right: 10, top: this.alertPadV(), bottom: this.alertPadV() })
-      .backgroundColor($r('app.color.panel_alert_bg'))
-      .border({ width: { left: 3 }, color: $r('app.color.panel_red') })
-    } else {
-      Row({ space: 12 }) {
-        Column() {
-          this.schedulerAlertLine()
-        }
-        .layoutWeight(1)
-        this.disableSchedulerButton()
+  engineSection() {
+    Column() {
+      Row() {
+        this.engineStat(0, '帧率上限', this.engineFrameRate)
+        Divider()
+          .vertical(true)
+          .strokeWidth(1)
+          .height(this.isCompact() ? 28 : 32)
+          .color($r('app.color.panel_divider'))
+        this.engineStat(1, '实验调度', this.schedulerFrameRate)
+        Divider()
+          .vertical(true)
+          .strokeWidth(1)
+          .height(this.isCompact() ? 28 : 32)
+          .color($r('app.color.panel_divider'))
+        this.engineStat(2, '实测帧数', this.engineFpsMeasured)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
-      .margin({ top: this.alertMarginTop() })
-      .padding({ left: 10, right: 10, top: this.alertPadV(), bottom: this.alertPadV() })
-      .backgroundColor($r('app.color.panel_alert_bg'))
-      .border({ width: { left: 3 }, color: $r('app.color.panel_red') })
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+      .backgroundColor($r('app.color.panel_row_bg'))
+      .border({ width: 1, color: $r('app.color.panel_control_border') })
+      .borderRadius(8)
+
+      Row({ space: 8 }) {
+        this.secondaryAction('↻ 重新读取', 'refresh-engine')
+        this.secondaryAction('设为不限', 'force-unlimited')
+        Blank()
+        Button({ type: ButtonType.Normal, stateEffect: true }) {
+          Text('打开 GP-Next 设置 ↗')
+            .fontSize(this.isCompact() ? 11.5 : 12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.panel_info_blue'))
+            .lineHeight(18)
+        }
+        .height(this.isCompact() ? 32 : 34)
+        .padding({ left: 2, right: 2 })
+        .backgroundColor(Color.Transparent)
+        .onClick(() => { this.onOpenGpNext(); })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .margin({ top: this.isCompact() ? 9 : 11 })
+
+      Text('实测来自引擎循环，可能高于屏幕刷新率；是否生效以“实测帧数”为准。')
+        .fontSize(this.bodyFontSize())
+        .fontColor($r('app.color.panel_text_secondary'))
+        .lineHeight(this.isCompact() ? 18 : 20)
+        .margin({ top: 9 })
+
+      if (this.frameSchedulerOn) {
+        Column({ space: 6 }) {
+          Row({ space: 6 }) {
+            Image($r('app.media.ic_warning'))
+              .width(16)
+              .height(16)
+              .objectFit(ImageFit.Contain)
+            Text('实验帧率调度已开启')
+              .fontSize(this.isCompact() ? 13 : 13.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.panel_warn_orange'))
+              .lineHeight(19)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Text('可能造成卡顿；关闭后重新加载即可恢复。')
+            .fontSize(this.bodyFontSize())
+            .fontColor($r('app.color.panel_text_primary'))
+            .lineHeight(this.isCompact() ? 18 : 20)
+
+          Row() {
+            Blank()
+            this.disableSchedulerButton()
+          }
+          .width('100%')
+          .margin({ top: 2 })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .margin({ top: 11 })
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor($r('app.color.panel_warn_bg'))
+        .border({ width: 1, color: $r('app.color.panel_warn_border') })
+        .borderRadius(8)
+      }
     }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  // ==================== 详情四：数据备份 ====================
+
+  @Builder
+  backupButton(kind: string, icon: string, label: string) {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Row({ space: 6 }) {
+        Text(icon)
+          .fontSize(14)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.backupButtonText(kind))
+          .lineHeight(18)
+        Text(label)
+          .fontSize(this.isCompact() ? 13 : 14)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.backupButtonText(kind))
+          .lineHeight(19)
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .height(this.isCompact() ? 38 : 42)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor(this.backupButtonBg(kind))
+    .border({ width: 1, color: this.backupButtonBorder(kind) })
+    .borderRadius(7)
+    .opacity(this.backupBusy ? 0.5 : 1)
+    .enabled(!this.backupBusy)
+    .accessibilityText(label)
+    .onClick(() => {
+      if (kind === 'export') {
+        this.onExportStorage();
+      } else {
+        this.onImportStorage();
+      }
+    })
   }
 
   @Builder
-  engineEntry() {
+  backupSection() {
     Column() {
-      Divider()
-        .strokeWidth(1)
-        .color($r('app.color.panel_rule'))
-        .width('100%')
+      Text(this.backupDescription())
+        .fontSize(this.bodyFontSize())
+        .fontColor($r('app.color.panel_text_secondary'))
+        .lineHeight(this.isCompact() ? 18 : 20)
 
-      Row({ space: this.entryGap() }) {
-        this.entryLabel('引擎帧率', 'GP-Next')
-
-        Column() {
-          if (this.engineStacked()) {
-            Column() {
-              this.engineStats()
-              Row() {
-                this.engineTools()
-              }
-              .width('100%')
-              .margin({ top: 8 })
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-          } else {
-            Row() {
-              this.engineStats()
-              Blank()
-              this.engineTools()
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Top)
-          }
-
-          Text('实测来自引擎循环，可能高于屏幕刷新率；是否生效以“实测帧数”为准。')
-            .fontSize(this.hintFontSize())
-            .fontColor($r('app.color.panel_muted'))
-            .lineHeight(this.hintLineHeight())
-            .margin({ top: this.engineHintMarginTop() })
-
-          if (this.frameSchedulerOn) {
-            this.engineAlert()
-          }
+      Row({ space: 10 }) {
+        Row() {
+          this.backupButton('export', '↓', '导出全部数据')
         }
         .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+
+        Row() {
+          this.backupButton('import', '↑', '导入数据')
+        }
+        .layoutWeight(1)
       }
       .width('100%')
       .alignItems(VerticalAlign.Top)
-      .padding({ top: this.entryPadTop(), bottom: this.entryPadBottom() })
+      .margin({ top: 12 })
+
+      if (this.backupBusy) {
+        Text('正在处理，请稍候…')
+          .fontSize(PANEL_SMALL_FS)
+          .fontColor($r('app.color.panel_info_blue'))
+          .lineHeight(17)
+          .margin({ top: 9 })
+      } else if (this.backupHint.length > 0) {
+        Text(this.backupHint)
+          .fontSize(PANEL_SMALL_FS)
+          .fontColor($r('app.color.panel_info_blue'))
+          .lineHeight(17)
+          .margin({ top: 9 })
+      }
     }
     .width('100%')
+    .alignItems(HorizontalAlign.Start)
   }
 
-  // ==================== 条目四：数据备份 ====================
+  // ==================== 详情滚动区与底部主操作 ====================
 
   @Builder
-  backupActions() {
-    Row({ space: 6 }) {
-      this.lineActionButton('导出全部数据', '↓', 'export-storage', 'export')
-      this.lineActionButton('导入数据', '↑', 'import-storage', 'import')
-    }
-    .alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  backupEntry() {
+  detailContent() {
     Column() {
-      Divider()
-        .strokeWidth(1)
-        .color($r('app.color.panel_rule'))
-        .width('100%')
+      if (this.section === 0) {
+        this.screenSection()
+      } else if (this.section === 1) {
+        this.refreshSection()
+      } else if (this.section === 2) {
+        this.engineSection()
+      } else {
+        this.backupSection()
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
 
-      Row({ space: this.entryGap() }) {
-        this.entryLabel('数据备份', '存档与模组')
-
-        Column() {
-          if (this.isTiny()) {
-            Column() {
-              Text(this.backupHintText())
-                .fontSize(this.backupHintSize())
-                .fontColor($r('app.color.panel_muted'))
-                .lineHeight(this.backupHintLineHeight())
-              Row() {
-                this.backupActions()
-              }
-              .width('100%')
-              .margin({ top: 8 })
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-          } else {
-            Row({ space: 14 }) {
-              Text(this.backupHintText())
-                .fontSize(this.backupHintSize())
-                .fontColor($r('app.color.panel_muted'))
-                .lineHeight(this.backupHintLineHeight())
-                .layoutWeight(1)
-              this.backupActions()
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-          }
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+  @Builder
+  detailScroll() {
+    Scroll(this.detailScroller) {
+      Column() {
+        this.sectionHeader()
+        this.detailContent()
       }
       .width('100%')
-      .alignItems(VerticalAlign.Top)
-      .padding({ top: this.entryPadTop() })
-    }
-    .width('100%')
-  }
-
-  // ==================== 右账本（独立滚动） ====================
-
-  @Builder
-  ledger() {
-    List({ space: 0, scroller: this.ledgerScroller }) {
-      ListItem() {
-        this.screenEntry()
-      }
-
-      ListItem() {
-        this.refreshEntry()
-      }
-
-      ListItem() {
-        this.engineEntry()
-      }
-
-      ListItem() {
-        this.backupEntry()
-      }
+      .alignItems(HorizontalAlign.Start)
+      .padding({
+        left: this.detailPad(),
+        right: this.detailPad(),
+        top: this.isCompact() ? 12 : 16,
+        bottom: this.isCompact() ? 12 : 16
+      })
     }
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Auto)
     .edgeEffect(EdgeEffect.None)
-    .cachedCount(4)
+    .align(Alignment.TopStart)
+  }
+
+  @Builder
+  footerBar() {
+    Row({ space: 12 }) {
+      Row({ space: 6 }) {
+        Text('✓')
+          .fontSize(13)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.panel_green_text'))
+          .lineHeight(18)
+        Text('更改即时保存')
+          .fontSize(PANEL_SMALL_FS)
+          .fontColor($r('app.color.panel_text_secondary'))
+          .lineHeight(17)
+      }
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center)
+
+      Button({ type: ButtonType.Normal, stateEffect: true }) {
+        Row({ space: 8 }) {
+          Text('完成并返回')
+            .fontSize(this.isCompact() ? 13.5 : 15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.panel_on_primary'))
+            .lineHeight(20)
+          Text('→')
+            .fontSize(this.isCompact() ? 15 : 17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.panel_on_primary'))
+            .lineHeight(20)
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      .height(this.footerButtonHeight())
+      .padding({ left: this.isCompact() ? 14 : 18, right: this.isCompact() ? 14 : 18 })
+      .backgroundColor($r('app.color.panel_primary'))
+      .borderRadius(7)
+      .accessibilityText('完成并返回游戏')
+      .onClick(() => { this.onClose(); })
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding({
+      left: this.pad(),
+      right: this.pad(),
+      top: this.isCompact() ? 8 : 12,
+      bottom: this.isCompact() ? 10 : 14
+    })
+    .border({ width: { top: 1 }, color: $r('app.color.panel_divider') })
   }
 
   build() {
@@ -1474,46 +1024,52 @@ export struct SettingsPanel {
         Column() {
           this.headerBar()
 
+          Divider()
+            .strokeWidth(1)
+            .color($r('app.color.panel_divider'))
+            .width('100%')
+
           Row() {
-            this.coverColumn()
+            Column() {
+              this.navList()
+            }
+            .width(this.navWidth())
+            .height('100%')
 
             Column() {
-              this.ledger()
+              this.detailScroll()
             }
             .layoutWeight(1)
             .height('100%')
-            .padding({ left: this.ledgerPadLeft() })
-            .border({ width: { left: 1 }, color: $r('app.color.panel_rule') })
+            .margin({ left: this.navGap() })
+            .backgroundColor($r('app.color.panel_detail_bg'))
+            .border({ width: 1, color: $r('app.color.panel_detail_border') })
+            .borderRadius(10)
+            .clip(true)
           }
           .width('100%')
           .layoutWeight(1)
           .alignItems(VerticalAlign.Top)
+          .padding({
+            left: this.pad(),
+            right: this.pad(),
+            top: this.isCompact() ? 8 : 12,
+            bottom: this.isCompact() ? 6 : 10
+          })
+
+          this.footerBar()
         }
         .width('100%')
         .height('100%')
-        .padding({
-          top: this.pagePadTop(),
-          bottom: this.pagePadBottom(),
-          left: this.pagePadH(),
-          right: this.pagePadH()
-        })
         .alignItems(HorizontalAlign.Start)
       }
       .width(this.panelWidth())
       .height(this.panelHeight())
-      .backgroundColor($r('app.color.panel_paper'))
-      .border({
-        width: { top: PANEL_TOP_RULE, left: 1, right: 1, bottom: 1 },
-        color: {
-          top: $r('app.color.panel_ink'),
-          left: $r('app.color.panel_rule_strong'),
-          right: $r('app.color.panel_rule_strong'),
-          bottom: $r('app.color.panel_rule_strong')
-        }
-      })
+      .backgroundColor($r('app.color.panel_surface'))
+      .border({ width: 1, color: $r('app.color.panel_border_green') })
       .borderRadius(PANEL_RADIUS)
       .clip(true)
-      .shadow({ radius: 46, color: $r('app.color.panel_shadow'), offsetX: 0, offsetY: 22 })
+      .shadow({ radius: 46, color: $r('app.color.panel_shadow'), offsetX: 0, offsetY: 18 })
       .onClick(() => { })
     }
     .width('100%')

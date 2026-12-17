@@ -1,7 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { common, Want } from '@kit.AbilityKit';
-import { FilePickerHelper } from '../common/FilePickerHelper';  // 复用 FilePickerHelper
-import { StorageBackup, StorageBackupDeps } from '../services/StorageBackup';   // A6：手动导出/导入 localStorage
+import { FilePickerHost } from '../services/FilePickerHost';
+import { StorageBackupDeps } from '../services/StorageBackup';   // A6：手动导出/导入 localStorage
 import { bundleManager } from '@kit.AbilityKit';                // A6：把应用版本写进导出文件
 import { preferences } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit'; // 确保已导入
@@ -12,13 +12,22 @@ import { SettingsPanel } from '../components/SettingsPanel';
 import { StatusToast } from '../components/StatusToast';
 import { GpFloatingButton } from '../components/GpFloatingButton';
 import { RefreshVote, readDisplayInfo } from '../services/RefreshVote';
-import { PayloadServer, PAYLOAD_DIR } from '../services/PayloadServer';
+import { PayloadServer } from '../services/PayloadServer';
 import { PanelActions } from '../services/PanelActions';
 import { PreferenceStore } from '../services/PreferenceStore';
 import { DownloadSaver } from '../services/DownloadSaver';
 import { ShellPrefs, DEFAULT_EXPECTED_REFRESH } from '../services/ShellPrefs';
 import { parseVp, computeAspectLayout } from '../common/AspectRatio';
-import { util } from '@kit.ArkTS';
+import { GameLoadingView } from '../components/GameLoadingView';
+import { JsDialogOverlay } from '../components/JsDialogOverlay';
+import { BackupActions, BackupActionCallbacks } from '../services/BackupActions';
+import { JsDialogController, JsDialogViewState } from '../services/JsDialogController';
+import {
+  describeRefreshVote, formatExpectedRefresh, formatSupportedRefresh, RefreshVoteView
+} from '../services/RefreshVotePresentation';
+import {
+  buildStartupInjectedScript, findMissingPayloadFiles, StartupScriptBundle
+} from '../services/StartupSupport';
 
 
 // GP 入口按钮的无操作自动贴边隐藏延迟（ms）。
@@ -29,10 +38,6 @@ const GP_BUTTON_HIDE_DELAY: number = 4000;
 // ArkWeb 默认关闭；正式发布保持 false（DevTools 常驻会带来额外开销与调试面暴露）。
 // 需要排查时改回 true 重新构建即可。
 const ENABLE_WEB_DEBUG: boolean = false;
-
-// 网页弹框无人应答时的兜底超时（ms）：到点自动按"取消"回调 JsResult。
-// 网页的 alert/confirm/prompt 是同步阻塞的，只要有一次没回调，render 进程就会一直卡住。
-const JS_DIALOG_TIMEOUT: number = 120000;
 
 // 画面比例约束区间（3:2 ~ 17:9）与换算逻辑都在 common/AspectRatio.ets
 
@@ -62,9 +67,7 @@ const HIGH_REFRESH_MIN: number = 60;
 // 注入脚本拆成三个职责文件（同一 document-start 脚本内按序拼接）：
 //   storageBridge.js（A1 镜像 + A6 导入导出）→ perfHooks.js（渲染档位/降频）→ touchPatch.js（触摸翻译）
 // 顺序敏感：A6 的同步导入调用在整条脚本**末尾**，必须晚于 setItem 钩子安装。
-const TOUCH_PATCH_RAWFILE: string = 'touchPatch.js';
-const STORAGE_BRIDGE_RAWFILE: string = 'storageBridge.js';
-const PERF_HOOKS_RAWFILE: string = 'perfHooks.js';
+// 具体片段名、拼接与负载自检见 services/StartupSupport.ets。
 
 
 @Entry
@@ -89,7 +92,7 @@ struct CocosJSApp {
   @State private injectedScriptReady: boolean = false;
   /** A6.2：注入脚本的"不含导入数据"的基底（shim + touchPatch）；重载时以它为底重新拼接 */
   private injectedBaseScript: string = GPNEXT_SHIM;
-  private filePickerHelper?: FilePickerHelper;
+  private readonly filePickerHost: FilePickerHost = new FilePickerHost();
   private readonly downloadSaver: DownloadSaver = new DownloadSaver();   // 下载回调 + 落盘（见 services/DownloadSaver.ets）
   // A6：数据备份（手动求全）—— 导出/导入进行中与提示文案
   @State private backupBusy: boolean = false;
@@ -143,10 +146,16 @@ struct CocosJSApp {
   @State jsDialogKind: string = 'alert';   // alert | confirm | prompt
   @State jsDialogMessage: string = '';
   @State jsDialogInput: string = '';
-  private jsDialogReply: ((ok: boolean, text: string) => void) | null = null;
-  private jsDialogTimer?: number;
+  private jsDialogController?: JsDialogController;
 
   async aboutToAppear() {
+    // 网页弹框控制器必须在 Web 创建前就绪；这里只把控制器状态映射到本页 @State。
+    this.jsDialogController = new JsDialogController((state: JsDialogViewState) => {
+      this.jsDialogVisible = state.visible;
+      this.jsDialogKind = state.kind;
+      this.jsDialogMessage = state.message;
+      this.jsDialogInput = state.defaultValue;
+    });
     // 打开 Web 调试（官方建议在 aboutToAppear 中设置）
     try {
       webview.WebviewController.setWebDebuggingAccess(ENABLE_WEB_DEBUG);
@@ -160,7 +169,9 @@ struct CocosJSApp {
       console.error('获取 Context 失败');
       return;
     }
-    this.filePickerHelper = new FilePickerHelper(context);
+    this.filePickerHost.attach(context, (message: string, duration: number): void => {
+      this.showStatusMessage(message, duration);
+    });
 
     // ⚠️ 建桥必须放在**本函数第一个 await 之前**！
     // aboutToAppear 是 async 的，框架**不等它** —— 只保证"第一个 await 之前的同步部分"
@@ -174,19 +185,17 @@ struct CocosJSApp {
       (url: string) => {
         this.openExternal(url);
       },
-      (fileName: string) => this.pickSaveTarget(fileName),
+      (fileName: string) => this.filePickerHost.pickSaveTarget(fileName),
       () => this.showDataDir(),
       (extensions: string[], multiple: boolean, directory: boolean) =>
-        this.pickOpenTargets(extensions, multiple, directory),
+        this.filePickerHost.pickOpenTargets(extensions, multiple, directory),
       // 导出失败必须让用户看见（以前只写日志，用户只看到空文件）
       (message: string, duration: number): void => {
         this.showStatusMessage(message, duration);
       });
 
-    // 读入 touchPatch.js，与 GPNEXT_SHIM 拼成一条注入脚本（原因见 injectedScript 的注释）。
-    // 这样负载更新时不会再冲掉对 touchPatch.js 的引用 —— 原先它靠 index.html 里的一行 <script src>。
-    // A6.2：**必须先于注入脚本拼接**读一次暂存位 —— 那份 JSON 会被内联进 document-start 脚本，
-    // 从而在负载任何代码之前同步写入 localStorage。这里重新打开 Preferences 是无害的（同一实例）。
+    // A6.2：必须先于注入脚本拼接读一次暂存位 —— 那份 JSON 会被内联进 document-start 脚本，
+    // 从而在负载任何代码之前同步写入 localStorage。
     try {
       this.prefs = await preferences.getPreferences(context, { name: 'game_save' });
       this.preferenceStore.attach(this.prefs);
@@ -201,62 +210,21 @@ struct CocosJSApp {
       console.error(`读取待应用导入数据失败: code=${error.code}, message=${error.message}`);
     }
 
+    // 注入脚本组装（shim → storage → perf → touch → 待应用导入数据）与负载自检都在服务里。
+    // 读文件失败也要放行（用初值=仅 shim），否则页面永远停在加载态。
     try {
-      const readScript = (name: string): string => {
-        try {
-          const bytes = context.resourceManager.getRawFileContentSync(name);
-          return util.TextDecoder.create('utf-8').decodeToString(bytes);
-        } catch (readErr) {
-          const e = readErr as BusinessError;
-          console.error(`读取注入脚本片段 ${name} 失败: code=${e.code}, message=${e.message}`);
-          return '';
-        }
-      };
-      const storageBridge = readScript(STORAGE_BRIDGE_RAWFILE);
-      const perfHooks = readScript(PERF_HOOKS_RAWFILE);
-      const touchPatch = readScript(TOUCH_PATCH_RAWFILE);
-      if (touchPatch.length > 0) {
-        // 顺序：shim → storage（setItem 钩子先就位）→ perf（早于引擎建 canvas）→ touch
-        this.injectedBaseScript = GPNEXT_SHIM + '\n;\n' + storageBridge + '\n;\n' + perfHooks + '\n;\n' + touchPatch;
-        let injected: string = this.injectedBaseScript;
-        if (this.pendingImportJson.length > 0) {
-          // 在整条注入脚本的**最末尾**同步调用：此时 touchPatch 已执行完（setItem 钩子已装好），
-          // 而负载的任何代码都还没跑 —— 导入的数据因此先于游戏落地。
-          injected += '\n;\nwindow.__pvzApplyImportSync(' + JSON.stringify(this.pendingImportJson) + ');';
-          console.info(`[A6] 已内联待应用导入数据到注入脚本末尾（${this.pendingImportJson.length} 字符）`);
-        }
-        this.injectedScript = injected;
-        this.injectedScriptReady = true;   // 闸门打开：此后才允许创建 Web
-        console.info(`注入脚本就绪: shim ${GPNEXT_SHIM.length} B + storage ${storageBridge.length} B + perf ${perfHooks.length} B + touch ${touchPatch.length} B`);
-      } else {
-        console.error('touchPatch.js 内容为空，仅注入 shim');
-        this.injectedScriptReady = true;   // 仍然放行：至少能用只有 shim 的脚本启动
-      }
+      const bundle: StartupScriptBundle = buildStartupInjectedScript(context, this.pendingImportJson);
+      this.injectedBaseScript = bundle.baseScript;
+      this.injectedScript = bundle.injectedScript;
     } catch (err) {
       const error = err as BusinessError;
-      console.error(`读取 ${TOUCH_PATCH_RAWFILE} 失败: code=${error.code}, message=${error.message}`);
-      // 读文件失败也必须放行（用初值=仅 shim），否则页面永远停在加载态
-      this.injectedScriptReady = true;
+      console.error(`组装注入脚本失败: code=${error.code}, message=${error.message}`);
     }
-    // 负载自检：新布局下「更新负载 = 替换 game/ 目录」，但拦截器对**不存在的文件**返回的是
-    // 200 + 空体（不是 404，见 docs/BUILD.md），所以换错/换漏目录会表现为静默黑屏。
-    // 这里在启动时把两个关键文件读一遍，缺失就直接报出来。
-    const missing: string[] = [];
-    for (const rel of [PAYLOAD_DIR + 'index.html', PAYLOAD_DIR + 'src/settings.json']) {
-      try {
-        const bytes = context.resourceManager.getRawFileContentSync(rel);
-        if (!bytes || bytes.byteLength === 0) {
-          missing.push(rel);
-        }
-      } catch (err) {
-        missing.push(rel);
-      }
-    }
+    this.injectedScriptReady = true;   // 闸门打开：此后才允许创建 Web
+
+    const missing: string[] = findMissingPayloadFiles(context);
     if (missing.length > 0) {
-      console.error(`负载文件缺失: ${missing.join(', ')} —— 请确认 ${PAYLOAD_DIR} 目录已完整替换`);
       this.showStatusMessage(`负载缺失: ${missing.join('、')}`, 8000);
-    } else {
-      console.info(`负载自检通过: ${PAYLOAD_DIR}`);
     }
 
 
@@ -412,71 +380,12 @@ struct CocosJSApp {
 
   /** 面板用：期望刷新率的可读文案 */
   private expectedRefreshLabel(): string {
-    if (this.expectedRefresh === 'off') {
-      return '已关闭';
-    }
-    if (this.expectedRefresh === 'max') {
-      return '最高';
-    }
-    return this.expectedRefresh + ' Hz';
+    return formatExpectedRefresh(this.expectedRefresh);
   }
 
-  /** 面板用：期望刷新率投票的结构化展示（标题 / 说明 / 色调 / 单行摘要） */
+  /** 面板用：期望刷新率投票的结构化展示（纯计算见 services/RefreshVotePresentation.ets） */
   private refreshVoteInfo(): RefreshVoteView {
-    if (this.expectedRefresh === 'off') {
-      return {
-        title: '由系统自行决定',
-        detail: '期望刷新率已关闭，由系统自行决定。',
-        tone: 'neutral',
-        summary: '未声明，由系统自行决定'
-      };
-    }
-    let top = 0;
-    for (let i = 0; i < this.supportedRefresh.length; i++) {
-      if (this.supportedRefresh[i] > top) {
-        top = this.supportedRefresh[i];
-      }
-    }
-    let want = 0;
-    if (this.expectedRefresh === 'max') {
-      want = top;
-    } else {
-      want = Number(this.expectedRefresh);
-    }
-    if (want > 0 && this.currentRefresh >= want) {
-      return {
-        title: '生效中',
-        detail: `屏幕当前运行在 ${this.currentRefresh} Hz，已达到期望值。`,
-        tone: 'good',
-        summary: '生效中 ✓'
-      };
-    }
-    if (top > 0 && top <= 60) {
-      return {
-        title: '本机最高 60 Hz',
-        detail: '本机屏幕只有 60 Hz，无法声明更高刷新率。',
-        tone: 'neutral',
-        summary: '本机屏幕只有 60 Hz'
-      };
-    }
-    // 高刷已经上去了、只是没到期望值（例如期望「最高」=144 而屏幕上到 120）——
-    // 这种情况说明声明是生效的，只是被系统按能力/策略封顶，不能说成"未接受"。
-    if (this.currentRefresh > 60) {
-      return {
-        title: '部分生效',
-        detail: `当前 ${this.currentRefresh} Hz，低于期望的 ${want} Hz；声明已生效，但被屏幕能力或系统策略封顶。`,
-        tone: 'partial',
-        summary: `部分生效（当前 ${this.currentRefresh} < 期望 ${want}）`
-      };
-    }
-    // 仍停在 60：实测（手机 BRA-AL00）声明 120 与关闭都稳在 60 —— 系统不接受该声明。
-    // 可操作建议：把「系统设置 → 显示和亮度 → 屏幕刷新率」从"智能"改为"高"。
-    return {
-      title: '系统未接受',
-      detail: '把系统「显示和亮度 → 屏幕刷新率」设为“高”后再试；部分机型仍不会接受。',
-      tone: 'bad',
-      summary: '系统未接受该声明（可把系统刷新率设为"高"再试）'
-    };
+    return describeRefreshVote(this.expectedRefresh, this.currentRefresh, this.supportedRefresh);
   }
 
   private refreshStateTitle(): string {
@@ -493,12 +402,7 @@ struct CocosJSApp {
 
   /** 面板用：屏幕刷新率档位（不带“屏幕档位：”前缀，标题由面板绘制） */
   private supportedRefreshText(): string {
-    return this.supportedRefresh.length > 0 ? this.supportedRefresh.join(' / ') + ' Hz' : '读取中…';
-  }
-
-  /** 兼容旧调用：单行投票摘要 */
-  private voteStatusText(): string {
-    return this.refreshVoteInfo().summary;
+    return formatSupportedRefresh(this.supportedRefresh);
   }
 
   /** 读页面里 GP-Next 的「帧率」设置（只读展示；设置入口在 GP-Next 面板 → 实验性） */
@@ -635,48 +539,15 @@ struct CocosJSApp {
   }
 
 
-  /** 弹出网页对话框；同一时刻只允许一个，避免未决的 JsResult 卡住 render 进程 */
+  /** 弹出网页对话框；状态、超时与 JsResult 生命周期见 services/JsDialogController.ets */
   private showJsDialog(kind: string, message: string, defaultValue: string,
     reply: (ok: boolean, text: string) => void): void {
-    if (this.jsDialogReply !== null) {
-      this.finishJsDialog(false);
-    }
-    this.jsDialogKind = kind;
-    this.jsDialogMessage = message;
-    this.jsDialogInput = defaultValue;
-    this.jsDialogReply = reply;
-    this.jsDialogVisible = true;
-    // 兜底：即使界面异常（例如触摸被别的浮层吃掉）导致用户点不到按钮，也必须让 JsResult 最终被回调，
-    // 否则网页侧 prompt()/confirm() 永不返回，render 进程会一直阻塞，整个面板失去响应。
-    if (this.jsDialogTimer !== undefined) {
-      clearTimeout(this.jsDialogTimer);
-    }
-    this.jsDialogTimer = setTimeout(() => {
-      this.jsDialogTimer = undefined;
-      if (this.jsDialogVisible) {
-        console.error(`网页弹框超时未响应，自动取消: ${this.jsDialogMessage}`);
-        this.finishJsDialog(false);
-      }
-    }, JS_DIALOG_TIMEOUT);
+    this.jsDialogController?.show(kind, message, defaultValue, reply);
   }
 
-  /** 结束网页对话框并把结果回给 Web 内核（必须回调，否则 render 进程阻塞） */
+  /** 结束网页对话框并回传当前输入（alert/confirm 忽略文本，prompt 使用输入文本） */
   private finishJsDialog(ok: boolean): void {
-    if (this.jsDialogTimer !== undefined) {
-      clearTimeout(this.jsDialogTimer);
-      this.jsDialogTimer = undefined;
-    }
-    const reply = this.jsDialogReply;
-    this.jsDialogReply = null;
-    this.jsDialogVisible = false;
-    if (reply !== null) {
-      try {
-        reply(ok, this.jsDialogInput);
-      } catch (err) {
-        // JsResult 回调本身失败不应再抛出去，否则界面会卡在这个状态
-        console.error('回调网页弹框结果失败:', err);
-      }
-    }
+    this.jsDialogController?.finish(ok, this.jsDialogInput);
   }
 
   /** 外部链接交给系统浏览器；startAbility 失败时退回 App Linking（openLink） */
@@ -718,46 +589,6 @@ struct CocosJSApp {
     }
   }
 
-  /** 网页发起"另存为"：弹系统保存对话框，返回用户选定的 uri（取消返回 null） */
-  /**
-   * 选保存位置（宽容版，供导出流程用）：失败时把**真实原因**提示给用户，再返回 null。
-   * 注意：selectSavePath 只在"用户取消"时返回 null，失败会抛错 —— 这里必须提示，不能再让它看起来像取消。
-   */
-  private async pickSaveTarget(fileName: string): Promise<string | null> {
-    if (!this.filePickerHelper) {
-      return null;
-    }
-    try {
-      return await this.filePickerHelper.selectSavePath(fileName);
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`选择保存位置失败: ${error.message}`);
-      this.showStatusMessage(error.message, 4000);
-      return null;
-    }
-  }
-
-  /** 选保存位置（严格版，供下载流程用）：失败时抛出，让下载侧能区分"用户取消"和"选择失败" */
-  private async pickSaveTargetStrict(fileName: string): Promise<string | null> {
-    if (!this.filePickerHelper) {
-      throw new Error('文件选择器尚未初始化');
-    }
-    return await this.filePickerHelper.selectSavePath(fileName);
-  }
-
-  /** 网页点"打开数据包目录"：移动端没有能让用户丢文件的目录，改成从系统选择器导入 */
-  /** 新版模组导入：把用户选中的文件交给桥（桥负责拷进沙箱并返回路径） */
-  private async pickOpenTargets(extensions: string[], multiple: boolean, directory: boolean): Promise<string[]> {
-    if (!this.filePickerHelper) {
-      return [];
-    }
-    if (directory) {
-      const folder = await this.filePickerHelper.selectFolder();
-      return folder ? [folder] : [];
-    }
-    return await this.filePickerHelper.selectFilesWithExtensions(extensions, multiple);
-  }
-
   /**
    * 「打开目录」：桌面版会拉起资源管理器；鸿蒙的应用沙箱是私有的，系统文件管理器进不来，
    * 所以改成**把 gp-next 目录内容列出来**（比之前会弹一个不相关的导入选择器要诚实）。
@@ -777,10 +608,10 @@ struct CocosJSApp {
   }
 
   private async importPackages(): Promise<void> {
-    if (!this.filePickerHelper || !this.gpNextBridge) {
+    if (!this.gpNextBridge) {
       return;
     }
-    const uris = await this.filePickerHelper.selectPackFiles();
+    const uris: string[] = await this.filePickerHost.selectPackFiles();
     if (uris.length === 0) {
       this.showStatusMessage('已取消导入', 2000);
       return;
@@ -892,6 +723,87 @@ struct CocosJSApp {
       }, 300);
       this.timeoutId = undefined;
     }, duration);
+  }
+
+  @Builder
+  dialogOverlay() {
+    if (this.jsDialogVisible) {
+      JsDialogOverlay({
+        kind: this.jsDialogKind,
+        message: this.jsDialogMessage,
+        input: this.jsDialogInput,
+        onInputChange: (value: string) => {
+          this.jsDialogInput = value;
+        },
+        onCancel: () => {
+          this.finishJsDialog(false);
+        },
+        onConfirm: () => {
+          this.finishJsDialog(true);
+        }
+      })
+    }
+  }
+
+  @Builder
+  gpEntryOverlay() {
+    // GP-Next 面板入口（组件只管外观与手势；唤醒 / 重新计时 / 打开哪个面板由本页决定）
+    GpFloatingButton({
+      hidden: this.gpButtonHidden,
+      onShortPress: () => {
+        // 观测日志：隐藏态手势只会"唤醒"，第二次才执行动作 —— 自动化测试据此判断手势是否生效
+        console.info(`[shell] GP 单击 hidden=${this.gpButtonHidden}`);
+        if (this.gpButtonHidden) {   // 已隐藏时单击先唤出
+          this.setGpButtonHidden(false);
+          console.info('[shell] GP 单击 → 仅唤醒');
+          return;
+        }
+        this.scheduleGpHide();       // 可见态：执行动作并重新计时
+        this.openGpNextPanel();      // 打开 GP-Next 面板（实现见 services/PanelActions.ets）
+      },
+      onLongPress: () => {
+        console.info(`[shell] GP 长按 hidden=${this.gpButtonHidden}`);
+        if (this.gpButtonHidden) {   // 已隐藏时长按先唤出，避免误触切换
+          this.setGpButtonHidden(false);
+          console.info('[shell] GP 长按 → 仅唤醒');
+          return;
+        }
+        this.scheduleGpHide();
+        this.openShellSettings();    // 长按 = 壳层设置面板（画面模式 / 期望刷新率）
+      }
+    })
+  }
+
+  @Builder
+  settingsOverlay() {
+    // 壳层设置面板（长按 GP 按钮打开）；放在最后 = 图层最上，可拦截触摸
+    if (this.shellSettingsOpen) {
+      SettingsPanel({
+        isFillScreen: this.isFillScreen,
+        currentRefresh: this.currentRefresh,
+        expectedRefresh: this.expectedRefresh,
+        expectedLabel: this.expectedRefreshLabel(),
+        refreshStateTitle: this.refreshStateTitle(),
+        refreshStateDetail: this.refreshStateDetail(),
+        refreshStateTone: this.refreshStateTone(),
+        supportedText: this.supportedRefreshText(),
+        engineFrameRate: this.engineFrameRate,
+        engineFpsMeasured: this.engineFpsMeasured,
+        schedulerFrameRate: this.schedulerFrameRate,
+        frameSchedulerOn: this.frameSchedulerOn,
+        backupHint: this.backupHint,
+        backupBusy: this.backupBusy,
+        onClose: () => { this.closeShellSettings(); },
+        onToggleFill: () => { this.toggleFillScreen(); },
+        onPickRefresh: (value: string) => { this.setExpectedRefresh(value); },
+        onRefreshEngine: () => { this.readEngineFrameRate(); this.measureEngineFps(); },
+        onForceUnlimited: () => { this.forceUnlimitedFrameRate(); },
+        onOpenGpNext: () => { this.openGpNextPanel(); },
+        onDisableScheduler: () => { this.disableExperimentalScheduler(); },
+        onExportStorage: () => { this.exportStorageToFile(); },
+        onImportStorage: () => { this.importStorageFromFile(); }
+      })
+    }
   }
 
   build() {
@@ -1045,19 +957,7 @@ struct CocosJSApp {
           return true;
         })
       } else {
-        Column({ space: 12 }) {
-          LoadingProgress()
-            .width(48)
-            .height(48)
-            .color($r('app.color.loading_spinner'))
-          Text('正在准备…')
-            .fontSize(14)
-            .fontColor($r('app.color.loading_text'))
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor(Color.Black)
+        GameLoadingView()
       }
 
       // 状态提示 + 加载进度条（叠加在画面顶部，放行触摸；组件见 components/StatusToast.ets）
@@ -1068,115 +968,10 @@ struct CocosJSApp {
         progress: this.progress
       })
 
-      // 网页弹框层（alert / confirm / prompt）：ArkWeb 无默认弹框，这里自绘一个模态卡片
-      if (this.jsDialogVisible) {
-        Column() {
-          Column({ space: 12 }) {
-            Text(this.jsDialogMessage)
-              .fontSize(15)
-              .fontColor(Color.White)
-              .width('100%')
-              .maxLines(6)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (this.jsDialogKind === 'prompt') {
-              TextInput({ text: $$this.jsDialogInput })
-                .fontSize(14)
-                .width('100%')
-                .defaultFocus(true)
-                
-            }
-            Row({ space: 10 }) {
-              if (this.jsDialogKind !== 'alert') {
-                Button('取消')
-                  .layoutWeight(1)
-                  .fontSize(14)
-                  .backgroundColor($r('app.color.dialog_button_bg'))
-                  .fontColor(Color.White)
-                  .onClick(() => {
-                    this.finishJsDialog(false);
-                  })
-              }
-              Button(this.jsDialogKind === 'prompt' ? '保存' : '确定')
-                .layoutWeight(1)
-                .fontSize(14)
-                .backgroundColor($r('app.color.dialog_primary_button'))
-                .fontColor(Color.White)
-                .onClick(() => {
-                  this.finishJsDialog(true);
-                })
-            }
-            .width('100%')
-          }
-          .width('78%')
-          .padding(16)
-          .backgroundColor($r('app.color.dialog_card_bg'))
-          .borderRadius(12)
-          .borderWidth(1)
-          .borderColor($r('app.color.dialog_card_border'))
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor($r('app.color.dialog_mask'))
-        // 必须用 Default：自身命中即阻塞兄弟节点（挡住下面的 Web 与 GP 按钮），但不阻塞子组件。
-        // 若用 HitTestMode.Block，官方语义是"阻塞子组件的触摸测试"——按钮会点不动，
-        // JsResult 永不回调，网页侧 prompt() 卡住不返回，render 进程阻塞，整个面板失去响应。
-        .hitTestBehavior(HitTestMode.Default)
-        .zIndex(10)
-      }
+      this.dialogOverlay()
 
-      // GP-Next 面板入口（组件只管外观与手势；唤醒 / 重新计时 / 打开哪个面板由本页决定）
-      GpFloatingButton({
-        hidden: this.gpButtonHidden,
-        onShortPress: () => {
-          // 观测日志：隐藏态手势只会"唤醒"，第二次才执行动作 —— 自动化测试据此判断手势是否生效
-          console.info(`[shell] GP 单击 hidden=${this.gpButtonHidden}`);
-          if (this.gpButtonHidden) {   // 已隐藏时单击先唤出
-            this.setGpButtonHidden(false);
-            console.info('[shell] GP 单击 → 仅唤醒');
-            return;
-          }
-          this.scheduleGpHide();       // 可见态：执行动作并重新计时
-          this.openGpNextPanel();      // 打开 GP-Next 面板（实现见 services/PanelActions.ets）
-        },
-        onLongPress: () => {
-          console.info(`[shell] GP 长按 hidden=${this.gpButtonHidden}`);
-          if (this.gpButtonHidden) {   // 已隐藏时长按先唤出，避免误触切换
-            this.setGpButtonHidden(false);
-            console.info('[shell] GP 长按 → 仅唤醒');
-            return;
-          }
-          this.scheduleGpHide();
-          this.openShellSettings();    // 长按 = 壳层设置面板（画面模式 / 期望刷新率）
-        }
-      })      // 壳层设置面板（长按 GP 按钮打开）；放最后 = 图层最上，可拦截触摸
-      if (this.shellSettingsOpen) {
-        SettingsPanel({
-          isFillScreen: this.isFillScreen,
-          currentRefresh: this.currentRefresh,
-          expectedRefresh: this.expectedRefresh,
-          expectedLabel: this.expectedRefreshLabel(),
-          refreshStateTitle: this.refreshStateTitle(),
-          refreshStateDetail: this.refreshStateDetail(),
-          refreshStateTone: this.refreshStateTone(),
-          supportedText: this.supportedRefreshText(),
-          engineFrameRate: this.engineFrameRate,
-          engineFpsMeasured: this.engineFpsMeasured,
-          schedulerFrameRate: this.schedulerFrameRate,
-          frameSchedulerOn: this.frameSchedulerOn,
-          backupHint: this.backupHint,
-          backupBusy: this.backupBusy,
-          onClose: () => { this.closeShellSettings(); },
-          onToggleFill: () => { this.toggleFillScreen(); },
-          onPickRefresh: (value: string) => { this.setExpectedRefresh(value); },
-          onRefreshEngine: () => { this.readEngineFrameRate(); this.measureEngineFps(); },
-          onForceUnlimited: () => { this.forceUnlimitedFrameRate(); },
-          onOpenGpNext: () => { this.openGpNextPanel(); },
-          onDisableScheduler: () => { this.disableExperimentalScheduler(); },
-          onExportStorage: () => { this.exportStorageToFile(); },
-          onImportStorage: () => { this.importStorageFromFile(); }
-        })
-      }
+      this.gpEntryOverlay()
+      this.settingsOverlay()
     }
     .width('100%')
     .height('100%')
@@ -1193,51 +988,24 @@ struct CocosJSApp {
     })
   }
 
-  /**
-   * 安装下载委托：把"顶部状态 / 提示 / 选保存位置 / 取 Context"四个回调交给服务，
-   * 返回底层委托由调用方交给 `webController.setDownloadDelegate`。
-   * 回调里保留了两处原本属于页面状态的判断（是否采纳进度、取消时的文案）。
-   */
-  /** A6：导出当前全部 localStorage 到用户选择的位置（手动求全，含所有键） */
+  private backupCallbacks(): BackupActionCallbacks {
+    return {
+      setBusy: (busy: boolean): void => { this.backupBusy = busy; },
+      setHint: (hint: string): void => { this.backupHint = hint; },
+      notify: (message: string, duration: number): void => { this.showStatusMessage(message, duration); }
+    };
+  }
+
+  /** A6：导出当前全部 localStorage 到用户选择的位置（编排见 services/BackupActions.ets） */
   private async exportStorageToFile(): Promise<void> {
     if (this.backupBusy) { return; }
-    this.backupBusy = true;
-    this.backupHint = '正在收集数据…';
-    try {
-      const result = await StorageBackup.exportAll(this.buildBackupDeps());
-      this.backupHint = result.message;
-      // 结果也写 hilog：真机上导出目标是用户文档区（应用沙箱之外），
-      // 宿主机 hdc 读不到那个目录 ⇒ 日志是唯一可靠的验证手段。
-      console.info(`[A6] 导出${result.ok ? '成功' : '未完成'}: ${result.message}`);
-      this.showStatusMessage(result.message, 6000);
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`导出失败: code=${error.code}, message=${error.message}`);
-      this.backupHint = '导出失败：' + error.message;
-      this.showStatusMessage(this.backupHint, 6000);
-    } finally {
-      this.backupBusy = false;
-    }
+    await new BackupActions(this.buildBackupDeps(), this.backupCallbacks()).exportAll();
   }
 
   /** A6：从备份文件导入（只覆盖、从不删除；导入前自动备份当前状态） */
   private async importStorageFromFile(): Promise<void> {
     if (this.backupBusy) { return; }
-    this.backupBusy = true;
-    this.backupHint = '正在选择备份文件…';
-    try {
-      const result = await StorageBackup.importFromFile(this.buildBackupDeps());
-      this.backupHint = result.message;
-      console.info(`[A6] 导入${result.ok ? '成功' : '未完成'}: ${result.message}`);
-      this.showStatusMessage(result.message, 8000);
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`导入失败: code=${error.code}, message=${error.message}`);
-      this.backupHint = '导入失败：' + error.message;
-      this.showStatusMessage(this.backupHint, 8000);
-    } finally {
-      this.backupBusy = false;
-    }
+    await new BackupActions(this.buildBackupDeps(), this.backupCallbacks()).importFromFile();
   }
 
   /** A6：把页面能力与本机上下文打包给 StorageBackup（服务层不直接依赖页面） */
@@ -1260,8 +1028,8 @@ struct CocosJSApp {
     const context = this.getUIContext()?.getHostContext() as common.UIAbilityContext;
     return {
       runJs: (script: string): Promise<string> => this.runJsSafely(script),
-      pickSavePath: (fileName: string): Promise<string | null> => this.pickSaveTarget(fileName),
-      pickStorageFile: (): Promise<string | null> => this.pickStorageFile(),
+      pickSavePath: (fileName: string): Promise<string | null> => this.filePickerHost.pickSaveTarget(fileName),
+      pickStorageFile: (): Promise<string | null> => this.filePickerHost.pickStorageFile(),
       notify: (message: string, duration: number): void => { this.showStatusMessage(message, duration); },
       stageImport: (entriesJson: string): Promise<void> => this.preferenceStore.stagePendingImport(entriesJson),
       reload: (entriesJson: string): void => {
@@ -1296,13 +1064,6 @@ struct CocosJSApp {
     }
   }
 
-  /** A6：选一个备份文件（取消返回 null） */
-  private async pickStorageFile(): Promise<string | null> {
-    if (!this.filePickerHelper) { return null; }
-    const uris = await this.filePickerHelper.selectStorageFile();
-    return (uris && uris.length > 0) ? uris[0] : null;
-  }
-
   private setupDownloadDelegate(): webview.WebDownloadDelegate {
     return this.downloadSaver.install({
       updateProgress: (percent: number) => {
@@ -1316,7 +1077,7 @@ struct CocosJSApp {
       },
       pickSavePath: (fileName: string) => {
         // 用严格版：失败会抛错，DownloadSaver 就不会把"权限被拒"误报成"已取消下载"
-        return this.pickSaveTargetStrict(fileName);
+        return this.filePickerHost.pickSaveTargetStrict(fileName);
       },
       getContext: () => {
         return this.getUIContext()?.getHostContext() as common.UIAbilityContext;
@@ -1331,12 +1092,4 @@ interface WebLayout {
   height: Length;
   x: number;
   y: number;
-}
-
-/** 壳层设置面板中「期望刷新率」的状态展示 */
-interface RefreshVoteView {
-  title: string;
-  detail: string;
-  tone: string;
-  summary: string;
 }

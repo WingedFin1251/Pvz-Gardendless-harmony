@@ -6,14 +6,15 @@ import { common, bundleManager } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { NativePerf, NativePerfSample } from './NativePerf';
 import { GpNextFsService } from './GpNextFsService';
+import { GpNextPackStore } from './GpNextPackStore';
 import { GpNextPathGuard } from './GpNextPathGuard';
 import {
-  GpNextArgs, GpNextBytesValue, GpNextCaptureResult, GpNextDialogFilter, GpNextDirEntry,
-  GpNextFileInfo, GpNextHeaders, GpNextImportPackages, GpNextLocalPackEntry, GpNextNativeSnapshot,
-  GpNextNotify, GpNextOpenExternal, GpNextOptions, GpNextPackFile, GpNextPackIndex,
-  GpNextPackIndexEnvelope, GpNextPackIndexFile, GpNextPickOpenTargets, GpNextPickSaveTarget,
+  GpNextArgs, GpNextBytesValue, GpNextDialogFilter, GpNextDirEntry,
+  GpNextFileInfo, GpNextHeaders, GpNextImportPackages, GpNextNativeSnapshot,
+  GpNextNotify, GpNextOpenExternal, GpNextOptions, GpNextPackFile,
+  GpNextPackIndexEnvelope, GpNextPickOpenTargets, GpNextPickSaveTarget,
   GpNextRequest, GpNextScrollSensitivity, GpNextSettingsFile, GpNextSnapshotApp, GpNextSnapshotOs,
-  GpNextSnapshotProcess, GpNextSnapshotSystem, GpNextSourceRef
+  GpNextSnapshotProcess, GpNextSnapshotSystem
 } from './GpNextTypes';
 
 /**
@@ -55,6 +56,7 @@ export class GpNextBridge {
   private notifyHandler: GpNextNotify;
   private readonly pathGuard: GpNextPathGuard;
   private readonly fsService: GpNextFsService;
+  private readonly packStore: GpNextPackStore;
   private baseDir: string;
   private root: string;
   private exportDir: string;
@@ -79,6 +81,9 @@ export class GpNextBridge {
     this.abilityContext = context;
     this.pathGuard = new GpNextPathGuard(context.filesDir);
     this.fsService = new GpNextFsService(this.pathGuard);
+    this.packStore = new GpNextPackStore(this.pathGuard, this.fsService, (line: string): void => {
+      this.appendLog(line);
+    });
     this.baseDir = this.pathGuard.getBaseDir();
     this.root = this.pathGuard.getRoot();
     this.exportDir = this.pathGuard.getExportDir();
@@ -297,30 +302,7 @@ export class GpNextBridge {
       // 用来判断 gp-next/packs 下哪些包"自上次记录后没变"，从而跳过重复同步。
       // 之前未兼容 ⇒ 启动日志里一条 WARN「Local source synchronization failed」。
       case 'gp_next_local_package_inventory': {
-        const inventory: GpNextLocalPackEntry[] = [];
-        const packsDir: string = `${this.root}/packs`;
-        try {
-          if (fs.accessSync(packsDir)) {
-            const names: string[] = fs.listFileSync(packsDir);
-            for (let index = 0; index < names.length; index++) {
-              const name: string = names[index];
-              const full: string = `${packsDir}/${name}`;
-              try {
-                const info = fs.statSync(full);
-                // 指纹只用于"是否变化"的相等比较：大小 + 修改时间（毫秒）
-                inventory.push({
-                  path: `gp-next/packs/${name}`,
-                  fingerprint: `${info.size}-${Math.floor(info.mtime * 1000)}`
-                });
-              } catch (statErr) {
-                console.warn(`[gp-next-bridge] 读取本地包信息失败: ${full}`);
-              }
-            }
-          }
-        } catch (listErr) {
-          console.warn(`[gp-next-bridge] 列本地包目录失败: ${errorText(listErr as Object)}`);
-        }
-        return JSON.stringify(inventory);
+        return JSON.stringify(this.packStore.localPackageInventory());
       }
 
       // 0.16.31：electronAPI.quit()（面板/更新窗口的"退出"按钮）→ 结束当前 Ability
@@ -337,40 +319,7 @@ export class GpNextBridge {
       // 调用方只用副作用（返回值不看），所以失败只留痕、绝不抛错打断卸载流程。
       case 'gp_next_remove_local_sources': {
         const rawSources: Object[] = args && args.sources ? args.sources : [];
-        const removed: string[] = [];
-        for (let index = 0; index < rawSources.length; index++) {
-          const entry: Object = rawSources[index];
-          // 0.16.31 传的是 `[{path, fingerprint}]`；早期实现传纯字符串，两种都兼容
-          let source: string = '';
-          if (typeof entry === 'string') {
-            source = entry as string;
-          } else if (entry !== null && entry !== undefined) {
-            const reference = entry as GpNextSourceRef;
-            source = reference.path ? reference.path : '';
-          }
-          if (source.length === 0) {
-            continue;
-          }
-          const relative: string = source.startsWith('gp-next/') ? source.substring(7) : source;
-          // 只允许删 packs/ 下的内容：存档、配置、关卡库一律不碰
-          if (!relative.startsWith('packs/')) {
-            this.appendLog(`[remove-sources-skip] ${source}`);
-            continue;
-          }
-          const full: string = `${this.root}/${relative}`;
-          try {
-            if (fs.accessSync(full)) {
-              this.removePath(full, true);
-              removed.push(source);
-              this.appendLog(`[remove-sources] ${source}`);
-            } else {
-              this.appendLog(`[remove-sources-miss] ${source}`);
-            }
-          } catch (removeErr) {
-            this.appendLog(`[remove-sources-fail] ${source}: ${errorText(removeErr as Object)}`);
-          }
-        }
-        return JSON.stringify({ removed: removed });
+        return JSON.stringify({ removed: this.packStore.removeLocalSources(rawSources) });
       }
 
       // 0.16.31 新增：GP Extension 发布者签名校验（调用方 await，抛错即拒绝该扩展）。
@@ -396,122 +345,36 @@ export class GpNextBridge {
       //    「Installed package is corrupt」就是这么来的）；返回 `null` 则被当成"没有这个包"，无害。
       // 读类命令：返回真实内容或 null；写类命令（安装/抓取）：明确报未实现，不假装成功。
       case 'gp_next_read_package_index': {
-        // 期望结构（见 pack-install-store 的重建函数）：
-        //   { digest, files: [ { path(相对), length(字节数) } ] }
-        // 之前这里一律返回 null ⇒ payload 认为"快照缺失或不同" ⇒ 已装模组全部显示失效 ✗
         const digest: string = args && args.digest ? args.digest : '';
-        if (digest.length === 0) {
-          return 'null';
-        }
-        const packDir: string = this.packDirOf(digest);
-        if (!fs.accessSync(packDir)) {
-          this.appendLog(`[index-miss] digest=${digest} dir=${packDir}`);
-          return 'null';
-        }
-        const entries: GpNextPackIndexFile[] = [];
-        this.collectIndexFiles(packDir, '', entries, 0);
-        const index: GpNextPackIndex = { digest: digest, files: entries };
-        this.appendLog(`[index] digest=${digest} dir=${packDir} files=${entries.length}`);
-        // ⚠️ 必须**再包一层**：负载的重建函数是 `m({index, eager}, fetcher)`，
-        //    直接返回 {digest, files} 会让它的 `index` 为 undefined ⇒ `e.files.map` 抛错
-        //    ⇒ 统一被包成 "Installed package is corrupt"（真机实测：启用永远失败）。
-        const wrapped: GpNextPackIndexEnvelope = { index: index, eager: [] };
-        return JSON.stringify(wrapped);
+        const wrapped: GpNextPackIndexEnvelope | null = this.packStore.readPackageIndex(digest);
+        return wrapped === null ? 'null' : JSON.stringify(wrapped);
       }
       case 'gp_next_read_installed_pack': {
         const digest: string = args && args.digest ? args.digest : '';
-        const packDir: string = this.packDirOf(digest);
-        if (digest.length === 0 || !fs.accessSync(packDir)) {
-          return 'null';
-        }
-        const files: GpNextPackFile[] = [];
-        try {
-          const names: string[] = fs.listFileSync(packDir);
-          for (let index = 0; index < names.length; index++) {
-            const name: string = names[index];
-            const full: string = `${packDir}/${name}`;
-            const info = fs.statSync(full);
-            if (!info.isFile()) {
-              continue;
-            }
-            files.push({ path: name, base64: this.base64.encodeToStringSync(this.readBytes(full)) });
-          }
-        } catch (readErr) {
-          console.warn(`[gp-next-bridge] 读取已安装包失败: ${errorText(readErr as Object)}`);
-          return 'null';
-        }
-        this.appendLog('[pack] digest=' + digest + ' files=' + files.length + ' dir=' + packDir);
-        return JSON.stringify(files);
+        const files: GpNextPackFile[] | null = this.packStore.readInstalledPack(digest);
+        return files === null ? 'null' : JSON.stringify(files);
       }
       case 'gp_next_read_package_file': {
         const digest: string = args && args.digest ? args.digest : '';
         const relative: string = args && args.path ? args.path : '';
-        const full: string = `${this.packDirOf(digest)}/${relative}`;
-        const resolved: string = this.resolve(full, undefined);
-        // ⚠️ 返回的必须是"字节"，不是 {path, base64}：
-        // 负载重建快照时用 `new Uint8Array(结果)`，拿到对象会得到空数组，
-        // 与索引里的 length 不符 ⇒ 抛错被包成 "Installed package is corrupt"（真机实测）。
+        // ⚠️ 返回的必须是"字节"，不是 {path, base64}：负载用 new Uint8Array(结果) 重建快照。
         // 垫片会把 __gpNextBytes 自动解码成 Uint8Array 再交给负载。
-        const value: GpNextBytesValue = { __gpNextBytes: this.base64.encodeToStringSync(this.readBytes(resolved)) };
+        const value: GpNextBytesValue = {
+          __gpNextBytes: this.base64.encodeToStringSync(this.packStore.readPackageFile(digest, relative))
+        };
         return JSON.stringify(value);
       }
       // 写类：安装本地包到内容寻址目录（0.16.27 的包存储）
-      // ⚠️ 这里**不能抛错**：它跑在 beforeEngineImport 里，抛错 = Cocos 启动失败。
       case 'gp_next_install_pack': {
         const digest: string = args && args.digest ? args.digest : '';
-        if (digest.length === 0) {
-          return 'null';
-        }
         const files: GpNextPackFile[] = args && args.files ? args.files : [];
-        const packDir: string = this.packDirOf(digest);
-        this.ensureDir(packDir);
-        for (let index = 0; index < files.length; index++) {
-          const entry: GpNextPackFile = files[index];
-          const relative: string = entry.path.replace(/^\/+/, '');
-          if (relative.length === 0) {
-            continue;
-          }
-          const target: string = this.resolve(`${packDir}/${relative}`, undefined);
-          this.ensureDir(this.dirname(target));
-          const bytes: Uint8Array = this.base64.decodeSync(entry.base64);
-          const file = fs.openSync(target, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-          try {
-            fs.writeSync(file.fd, bytes.buffer as ArrayBuffer);
-          } finally {
-            fs.closeSync(file);
-          }
-        }
-        console.info(`[gp-next-bridge] 已安装本地包 ${digest}（${files.length} 个文件）`);
-        this.appendLog(`[install] digest=${digest} files=${files.length} dir=${packDir}`);
+        this.packStore.installPack(digest, files);
         return 'null';
       }
       // 抓取本地包源（目录 → 文件列表；zip 文件 → zip 的 base64）
-      // 返回 null 会让 payload 抛 "Package source is missing" ⇒ 启动失败，所以空目录返回空 files。
       case 'gp_next_capture_local_pack': {
         const source: string = args && args.source ? args.source : '';
-        const captured: GpNextCaptureResult = { zip: null, files: [] };
-        if (source.length === 0) {
-          return JSON.stringify(captured);
-        }
-        let resolved: string;
-        try {
-          resolved = this.resolve(source, { baseDir: 14 });
-        } catch (resolveErr) {
-          console.warn(`[gp-next-bridge] capture 路径越界: ${source}`);
-          return JSON.stringify(captured);
-        }
-        if (!fs.accessSync(resolved)) {
-          return JSON.stringify(captured);
-        }
-        const info = fs.statSync(resolved);
-        if (info.isFile()) {
-          captured.zip = this.base64.encodeToStringSync(this.readBytes(resolved));
-          return JSON.stringify(captured);
-        }
-        const collected: GpNextPackFile[] = [];
-        this.collectFiles(resolved, '', collected, 0);
-        captured.files = collected;
-        return JSON.stringify(captured);
+        return JSON.stringify(this.packStore.captureLocalPack(source));
       }
 
       // ---- 云存档（payload 0.16.1 新增；本壳层没有云后端，按真实语义回值）----
@@ -595,83 +458,6 @@ export class GpNextBridge {
 
   private joinPath(segments: string[]): string {
     return this.pathGuard.joinPath(segments);
-  }
-
-  /**
-   * 递归收集目录下的文件（供 gp_next_capture_local_pack 用）。
-   * 深度上限 8、文件数上限 4000，避免异常目录把内存/时间打爆。
-   */
-  /**
-   * 递归收集目录下的文件条目（path 相对 + 字节数），供 gp_next_read_package_index 用。
-   * payload 的 sizeOf 直接读 length；readBytesAsync 还会校验实际字节数必须相等。
-   */
-  /**
-   * digest → 实际目录。
-   * ⚠️ 0.16.27 的负载在预检时会用 **view 路径** 当 digest：
-   *   `installed/.views/<hex(mod id)>/<真实 digest>`
-   * 物理内容只在 `installed/<真实 digest>/` 下，所以这里取最后一段作为真实 digest。
-   * 返回的索引里仍原样回显请求的 digest，以满足 payload 的 `snapshot.digest === 请求值` 校验。
-   */
-  private packDirOf(digest: string): string {
-    return this.pathGuard.packDirOf(digest);
-  }
-  private collectIndexFiles(dir: string, prefix: string, out: GpNextPackIndexFile[], depth: number): void {
-    if (depth > 12 || out.length >= 4000) {
-      return;
-    }
-    let names: string[];
-    try {
-      names = fs.listFileSync(dir);
-    } catch (listErr) {
-      return;
-    }
-    for (let index = 0; index < names.length; index++) {
-      if (out.length >= 4000) {
-        return;
-      }
-      const name: string = names[index];
-      const full: string = `${dir}/${name}`;
-      const relative: string = prefix.length === 0 ? name : `${prefix}/${name}`;
-      try {
-        const info = fs.statSync(full);
-        if (info.isDirectory()) {
-          this.collectIndexFiles(full, relative, out, depth + 1);
-        } else if (info.isFile()) {
-          out.push({ path: relative, length: info.size });
-        }
-      } catch (statErr) {
-        continue;
-      }
-    }
-  }
-  private collectFiles(dir: string, prefix: string, out: GpNextPackFile[], depth: number): void {
-    if (depth > 8 || out.length >= 4000) {
-      return;
-    }
-    let names: string[];
-    try {
-      names = fs.listFileSync(dir);
-    } catch (listErr) {
-      return;
-    }
-    for (let index = 0; index < names.length; index++) {
-      if (out.length >= 4000) {
-        return;
-      }
-      const name: string = names[index];
-      const full: string = `${dir}/${name}`;
-      const relative: string = prefix.length === 0 ? name : `${prefix}/${name}`;
-      try {
-        const info = fs.statSync(full);
-        if (info.isDirectory()) {
-          this.collectFiles(full, relative, out, depth + 1);
-        } else if (info.isFile()) {
-          out.push({ path: relative, base64: this.base64.encodeToStringSync(this.readBytes(full)) });
-        }
-      } catch (statErr) {
-        continue;
-      }
-    }
   }
 
   private requirePath(args: GpNextArgs | undefined): string {    const path: string | undefined = args ? args.path : undefined;

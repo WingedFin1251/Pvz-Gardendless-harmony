@@ -3,6 +3,7 @@ import { util, process } from '@kit.ArkTS';
 import { common, bundleManager } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { NativePerf, NativePerfSample } from './NativePerf';
+import { GpNextExportService } from './GpNextExportService';
 import { GpNextFsService } from './GpNextFsService';
 import { GpNextPackageImporter } from './GpNextPackageImporter';
 import { GpNextPackStore } from './GpNextPackStore';
@@ -49,20 +50,16 @@ function errorText(err: Object): string {
 
 export class GpNextBridge {
   private openExternalHandler: GpNextOpenExternal;
-  private pickSaveTargetHandler: GpNextPickSaveTarget;
   private importPackagesHandler: GpNextImportPackages;
   private pickOpenTargetsHandler: GpNextPickOpenTargets;
-  private notifyHandler: GpNextNotify;
   private readonly pathGuard: GpNextPathGuard;
   private readonly fsService: GpNextFsService;
   private readonly packStore: GpNextPackStore;
   private readonly packageImporter: GpNextPackageImporter;
+  private readonly exportService: GpNextExportService;
   private baseDir: string;
   private root: string;
-  private exportDir: string;
   private incomingDir: string;
-  /** 另存为登记的"临时路径 → 用户选定 uri"，写完后由壳层复制过去 */
-  private pendingExports: Map<string, string> = new Map();
   private base64: util.Base64Helper = new util.Base64Helper();
   /** 0.16.31：electronAPI.quit() 需要退出应用 */
   private abilityContext: common.UIAbilityContext;
@@ -74,20 +71,21 @@ export class GpNextBridge {
     pickOpenTargets: GpNextPickOpenTargets,
     notify: GpNextNotify) {
     this.openExternalHandler = openExternal;
-    this.pickSaveTargetHandler = pickSaveTarget;
     this.importPackagesHandler = importPackages;
     this.pickOpenTargetsHandler = pickOpenTargets;
-    this.notifyHandler = notify;
     this.abilityContext = context;
     this.pathGuard = new GpNextPathGuard(context.filesDir);
     this.fsService = new GpNextFsService(this.pathGuard);
     this.packageImporter = new GpNextPackageImporter(this.pathGuard, this.fsService);
+    this.exportService = new GpNextExportService(this.pathGuard, this.fsService, this.packageImporter,
+      pickSaveTarget, notify, (line: string): void => {
+        this.appendLog(line);
+      });
     this.packStore = new GpNextPackStore(this.pathGuard, this.fsService, (line: string): void => {
       this.appendLog(line);
     });
     this.baseDir = this.pathGuard.getBaseDir();
     this.root = this.pathGuard.getRoot();
-    this.exportDir = this.pathGuard.getExportDir();
     this.incomingDir = this.pathGuard.getIncomingDir();
     this.fsService.ensureBaseDirs();
     console.info(`[gp-next-bridge] 数据根目录: ${this.root}`);
@@ -280,7 +278,7 @@ export class GpNextBridge {
 
       // ---- 对话框 ----
       case 'plugin:dialog|save': {
-        const path = await this.prepareExport(args);
+        const path = await this.exportService.prepareExport(args);
         return JSON.stringify(path);
       }
 
@@ -549,24 +547,13 @@ export class GpNextBridge {
     const bytes: Uint8Array = args && args.__gpNextBytes
       ? this.base64.decodeSync(args.__gpNextBytes)
       : new Uint8Array(0);
-    // 导出链路：0 字节是"内容没到桥"的硬故障，不能把空文件交给用户。
-    if (this.pendingExports.has(target) && bytes.byteLength === 0) {
-      this.pendingExports.delete(target);
-      throw new Error('导出内容为空（0 字节），已中止');
-    }
+    // 导出链路：0 字节且命中另存为登记时由导出服务中止，不能把空文件交给用户。
+    this.exportService.beforeWrite(target, bytes.byteLength);
     this.ensureDir(this.dirname(target));
     // P1：沙箱内写入改**原子发布**（同目录 tmp → rename），避免写一半被杀留下半截 JSON。
     // ⚠️ 只对沙箱路径做；picker 返回的外部 URI 不支持 rename（见 copyPath 的分支）。
     const written: number = this.writeBytesAtomic(target, bytes);
-
-    // 命中"另存为"登记 → 复制到用户选定的位置；**源文件保留**（路径必须长期可读，见 agent/persistence.md §8）
-    const exportUri: string | undefined = this.pendingExports.get(target);
-    if (exportUri) {
-      this.pendingExports.delete(target);
-      this.deliverExport(target, exportUri);
-    } else {
-      console.info(`[gp-next-bridge] 已原子写入 ${target} (${written} 字节)`);
-    }
+    this.exportService.afterWrite(target, written);
     return null;
   }
 
@@ -595,55 +582,6 @@ export class GpNextBridge {
     this.fsService.removeDirectoryRecursive(path);
   }
 
-  // ==================== 另存为 ====================
-
-  /**
-   * Tauri 的 save 对话框语义：先问用户存哪儿，再返回一个**可长期读写的沙箱路径**。
-   * P1 之后返回的路径落在持久目录 `gp-next/exports/`，payload 稍后再读也读得到；
-   * 用户选定的位置只是**副本**（见 deliverExport）。
-   */
-  /**
-   * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
-   */  private async prepareExport(args: GpNextArgs | undefined): Promise<string | null> {
-    const options: GpNextOptions | undefined = args ? args.options : undefined;
-    const suggested: string = options && options.defaultPath ? this.safeFileName(options.defaultPath) : 'export.json';
-    const targetUri: string | null = await this.pickSaveTargetHandler(suggested);
-    if (!targetUri) {
-      console.info('[gp-next-bridge] 用户取消了另存为');
-      return null;
-    }
-    this.ensureDir(this.exportDir);
-    const tempPath: string = `${this.exportDir}/${Date.now()}-${suggested}`;
-    // 记录"应用内持久路径 → 用户位置"的登记，便于排查交付是否命中
-    console.info(`[gp-next-bridge] 另存为登记 persistent=${tempPath}, target=${targetUri}`);
-    this.pendingExports.set(tempPath, targetUri);
-    return tempPath;
-  }
-
-  private deliverExport(tempPath: string, targetUri: string): void {
-    let tempSize: number = -1;
-    try {
-      tempSize = fs.statSync(tempPath).size;
-    } catch (sizeErr) {
-      tempSize = -1;
-    }
-    try {
-      this.packageImporter.copyPath(tempPath, targetUri);
-      // ⭐ 源文件**保留**（不再 unlink）：返回给 payload 的路径必须长期可读，
-      //    否则它稍后再读就是"文件不存在"（GitHub 关卡/导出复查都会踩）。
-      console.info(`[gp-next-bridge] 已导出到用户选择的位置: ${targetUri} (${tempSize} 字节)，应用内副本保留: ${tempPath}`);
-      this.appendLog(`[export-ok] ${targetUri} ${tempSize}B kept=${tempPath}`);
-      this.notifyHandler(`存档已导出（${Math.max(1, Math.round(tempSize / 1024))} KB）`, 3000);
-    } catch (err) {
-      const error = err as BusinessError;
-      // 失败必须让用户看见：以前只写日志，用户只看到系统选择器建的空文件。
-      // 应用内副本同样保留（里面是完整内容），并提示用户路径，便于反馈。
-      console.warn(`[gp-next-bridge] 导出落盘失败 code=${error.code}, message=${error.message}, ` +
-        `tempSize=${tempSize}, isUri=${targetUri.startsWith('file://')}, kept=${tempPath}`);
-      this.notifyHandler(`导出失败：${error.message}（数据已暂存在应用目录）`, 6000);
-    }
-  }
-
   /** plugin:dialog|open 的 filters → 不带点的后缀数组 */
   private openExtensionsOf(args: GpNextArgs | undefined): string[] {
     const result: string[] = [];
@@ -665,14 +603,6 @@ export class GpNextBridge {
       }
     }
     return result;
-  }
-
-  private safeFileName(raw: string): string {
-    const base = raw.replace(/\\/g, '/');
-    const segments = base.split('/');
-    const name = segments[segments.length - 1];
-    const cleaned = name.replace(/[^A-Za-z0-9._-]/g, '_');
-    return cleaned.length > 0 ? cleaned : 'export.json';
   }
 
   // ==================== 数据包导入 ====================

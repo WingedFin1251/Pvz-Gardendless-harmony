@@ -17,6 +17,7 @@ import { SettingsEngineSection } from './SettingsEngineSection';
 import { SettingsBackupSection } from './SettingsBackupSection';
 import { SettingsDirectorySection } from './SettingsDirectorySection';
 import { SettingsStorageSection } from './SettingsStorageSection';
+import { SettingsAboutSection } from './SettingsAboutSection';
 import { AppDirectoryEntry } from '../../services/files/AppDirectoryService';
 import { AppStorageItem, formatStorageBytes } from '../../services/files/AppStorageService';
 
@@ -31,7 +32,7 @@ import { AppStorageItem, formatStorageBytes } from '../../services/files/AppStor
  *   - 底部只有一个亮绿主 CTA「完成并返回」；其余按钮为描边次按钮或蓝色轻量操作。
  * 设计约定：**本组件只负责画和转发点击**，不持有任何业务状态、不做读写。
  * 所有显示值由父组件通过 @Prop 传入；所有动作通过回调交回父组件执行。
- * 六个分区已分别拆到 SettingsScreen/Refresh/Engine/Backup/Directory/StorageSection，本组件只保留框架、导航与分区切换。
+ * 七个分区已分别拆到 SettingsScreen/Refresh/Engine/Backup/Directory/Storage/AboutSection，本组件只保留框架、导航与分区切换。
  */
 @Component
 export struct SettingsPanel {
@@ -60,6 +61,12 @@ export struct SettingsPanel {
   @Prop storageError: string = '';
   @Prop storagePendingKind: string = '';
   @Prop storageMessage: string = '';
+  @Prop aboutVersionName: string = 'unknown';
+  @Prop aboutVersionCode: number = 0;
+  @Prop aboutBundleName: string = '';
+  @Prop aboutDataRoot: string = '';
+  @Prop aboutGameLicenseText: string = '';
+  @Prop aboutLucideLicenseText: string = '';
 
   // —— 动作（父组件实现） ——
   onClose: () => void = () => { };
@@ -184,7 +191,10 @@ export struct SettingsPanel {
       }
       return `${this.directoryEntries.length} 项`;
     }
-    return formatStorageBytes(this.storageTotalBytes);
+    if (index === 5) {
+      return formatStorageBytes(this.storageTotalBytes);
+    }
+    return this.aboutVersionName.length > 0 ? `v${this.aboutVersionName}` : '';
   }
 
   private sectionTitle(): string {
@@ -203,7 +213,10 @@ export struct SettingsPanel {
     if (this.section === 4) {
       return '应用目录';
     }
-    return '存储管理';
+    if (this.section === 5) {
+      return '存储管理';
+    }
+    return '关于';
   }
 
   private sectionSubtitle(): string {
@@ -222,7 +235,10 @@ export struct SettingsPanel {
     if (this.section === 4) {
       return '查看应用内 gp-next 数据目录的文件与文件夹；当前仅支持查看。';
     }
-    return '查看各部分占用的存储容量，并可清理导入缓存、导出缓存与运行日志。';
+    if (this.section === 5) {
+      return '查看各部分占用的存储容量，并可清理导入缓存、导出缓存与运行日志。';
+    }
+    return '查看应用版本、运行环境与开源图标许可说明。';
   }
 
   // ==================== 动作转发 ====================
@@ -345,6 +361,7 @@ export struct SettingsPanel {
         this.navRow(3, '数据备份', $r('app.media.ic_backup'))
         this.navRow(4, '应用目录', $r('app.media.ic_folder'))
         this.navRow(5, '存储管理', $r('app.media.ic_storage'))
+        this.navRow(6, '关于', $r('app.media.ic_about'))
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -440,7 +457,7 @@ export struct SettingsPanel {
           onGoUp: () => { this.onDirectoryUp(); },
           onRefresh: () => { this.onDirectoryRefresh(); }
         })
-      } else {
+      } else if (this.section === 5) {
         SettingsStorageSection({
           totalBytes: this.storageTotalBytes,
           items: this.storageItems,
@@ -452,6 +469,16 @@ export struct SettingsPanel {
           onConfirmClear: () => { this.onStorageConfirmClear(); },
           onCancelClear: () => { this.onStorageCancelClear(); },
           onRefresh: () => { this.onStorageRefresh(); }
+        })
+      } else {
+        SettingsAboutSection({
+          versionName: this.aboutVersionName,
+          versionCode: this.aboutVersionCode,
+          bundleName: this.aboutBundleName,
+          dataRoot: this.aboutDataRoot,
+          gameLicenseText: this.aboutGameLicenseText,
+          lucideLicenseText: this.aboutLucideLicenseText,
+          isCompact: this.isCompact()
         })
       }
     }

@@ -29,3 +29,4 @@
 | `ic_tune.svg` | `sliders-horizontal` |
 | `ic_warning.svg` | `triangle-alert` |
 | `ic_storage.svg` | `hard-drive` |
+| `ic_about.svg` | `info` |

@@ -4,6 +4,7 @@ import { AppDirectoryEntry, AppDirectoryService } from '../services/files/AppDir
 import { AppDirectoryController, AppDirectoryViewState } from '../services/files/AppDirectoryController';
 import { AppStorageItem, AppStorageService } from '../services/files/AppStorageService';
 import { AppStorageController, AppStorageViewState } from '../services/files/AppStorageController';
+import { AboutInfo, AboutInfoService } from '../services/settings/AboutInfoService';
 import { StorageBackupDeps } from '../services/storage/StorageBackup';   // A6：手动导出/导入 localStorage
 import { bundleManager } from '@kit.AbilityKit';                // A6：把应用版本写进导出文件
 import { BusinessError } from '@kit.BasicServicesKit'; // 确保已导入
@@ -89,6 +90,13 @@ struct CocosJSApp {
   @State private storageError: string = '';
   @State private storagePendingKind: string = '';
   @State private storageMessage: string = '';
+  // 关于（应用版本/包名/数据目录/开源许可）
+  @State private aboutVersionName: string = 'unknown';
+  @State private aboutVersionCode: number = 0;
+  @State private aboutBundleName: string = '';
+  @State private aboutDataRoot: string = '';
+  @State private aboutGameLicenseText: string = '';
+  @State private aboutLucideLicenseText: string = '';
   private readonly shellPrefs: ShellPrefs = new ShellPrefs();            // 壳层自己的偏好（见 services/storage/ShellPrefs.ets）
   private settingsController?: ShellSettingsController;
   private timeoutId?: number;
@@ -226,6 +234,13 @@ struct CocosJSApp {
         this.storagePendingKind = state.pendingClearKind;
         this.storageMessage = state.message;
       });
+    const about: AboutInfo = AboutInfoService.collect(context, resources.gpNextBridge.getRootPath());
+    this.aboutVersionName = about.versionName;
+    this.aboutVersionCode = about.versionCode;
+    this.aboutBundleName = about.bundleName;
+    this.aboutDataRoot = about.dataRoot;
+    this.aboutGameLicenseText = about.gameLicenseText;
+    this.aboutLucideLicenseText = about.lucideLicenseText;
 
     await coordinator.start();
 
@@ -519,6 +534,12 @@ struct CocosJSApp {
         storageError: this.storageError,
         storagePendingKind: this.storagePendingKind,
         storageMessage: this.storageMessage,
+        aboutVersionName: this.aboutVersionName,
+        aboutVersionCode: this.aboutVersionCode,
+        aboutBundleName: this.aboutBundleName,
+        aboutDataRoot: this.aboutDataRoot,
+        aboutGameLicenseText: this.aboutGameLicenseText,
+        aboutLucideLicenseText: this.aboutLucideLicenseText,
         onClose: () => { this.settingsController?.closeShellSettings(); },
         onToggleFill: () => { this.settingsController?.toggleFillScreen(); },
         onPickRefresh: (value: string) => { this.settingsController?.setExpectedRefresh(value); },

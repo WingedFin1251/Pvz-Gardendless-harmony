@@ -1,5 +1,5 @@
 import { hapTasks } from '@ohos/hvigor-ohos-plugin';
-import { FileUtil, HvigorNode, HvigorPlugin } from '@ohos/hvigor';
+import { FileUtil, HvigorNode, HvigorPlugin, hvigor } from '@ohos/hvigor';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -24,6 +24,21 @@ function hapNamePlugin(): HvigorPlugin {
   return {
     pluginId: 'hapName',
     apply(node: HvigorNode) {
+      // ohosTest 目标构建时不存在 default@SignHap（只注册测试目标的任务），
+      // 若仍注册依赖它的 hapName，hvigor 会在配置阶段直接报 00303004，
+      // 导致 CLI 无法构建测试包。测试目标不需要产物自动命名，跳过即可。
+      try {
+        const _ext = hvigor.getParameter().getExtParams();
+        const _moduleParam: string = _ext && _ext['module'] ? String(_ext['module']) : '';
+        const _at: number = _moduleParam.indexOf('@');
+        const _targetName: string = _at >= 0 ? _moduleParam.substring(_at + 1) : '';
+        if (_targetName === 'ohosTest') {
+          console.log('[hapName] ohosTest 目标：跳过产物自动命名');
+          return;
+        }
+      } catch (_e) {
+        console.warn('[hapName] 读取构建参数失败，按默认目标继续: ' + _e);
+      }
       node.registerTask({
         name: 'hapName',
         dependencies: ['default@SignHap'],

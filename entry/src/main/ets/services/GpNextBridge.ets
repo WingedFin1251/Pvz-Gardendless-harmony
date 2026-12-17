@@ -1,8 +1,8 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { util, process } from '@kit.ArkTS';
-import { common, bundleManager } from '@kit.AbilityKit';
-import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
-import { NativePerf, NativePerfSample } from './NativePerf';
+import { util } from '@kit.ArkTS';
+import { common } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { GpNextDiagnostics } from './GpNextDiagnostics';
 import { GpNextExportService } from './GpNextExportService';
 import { GpNextFsService } from './GpNextFsService';
 import { GpNextPackageImporter } from './GpNextPackageImporter';
@@ -54,6 +54,7 @@ export class GpNextBridge {
   private pickOpenTargetsHandler: GpNextPickOpenTargets;
   private readonly pathGuard: GpNextPathGuard;
   private readonly fsService: GpNextFsService;
+  private readonly diagnostics: GpNextDiagnostics;
   private readonly packStore: GpNextPackStore;
   private readonly packageImporter: GpNextPackageImporter;
   private readonly exportService: GpNextExportService;
@@ -76,13 +77,14 @@ export class GpNextBridge {
     this.abilityContext = context;
     this.pathGuard = new GpNextPathGuard(context.filesDir);
     this.fsService = new GpNextFsService(this.pathGuard);
+    this.diagnostics = new GpNextDiagnostics(this.pathGuard, this.fsService);
     this.packageImporter = new GpNextPackageImporter(this.pathGuard, this.fsService);
     this.exportService = new GpNextExportService(this.pathGuard, this.fsService, this.packageImporter,
       pickSaveTarget, notify, (line: string): void => {
-        this.appendLog(line);
+        this.diagnostics.appendLog(line);
       });
     this.packStore = new GpNextPackStore(this.pathGuard, this.fsService, (line: string): void => {
-      this.appendLog(line);
+      this.diagnostics.appendLog(line);
     });
     this.baseDir = this.pathGuard.getBaseDir();
     this.root = this.pathGuard.getRoot();
@@ -115,50 +117,16 @@ export class GpNextBridge {
       // 文件不存在是它的正常分支。打 ERROR 会在每次启动时刷出上百行 hilog，这里降到 debug。
       if (message.startsWith('File not found:')) {
         console.debug(`[gp-next-bridge] ${command} 未命中: ${message}`);
-        this.appendLog(`[miss] ${command} ${message}`);
+        this.diagnostics.appendLog(`[miss] ${command} ${message}`);
       } else {
         console.error(`[gp-next-bridge] ${command} 失败: ${message}`);
-        this.appendLog(`[fail] ${command} ${message}`);
+        this.diagnostics.appendLog(`[fail] ${command} ${message}`);
       }
       return `{"ok":false,"error":${JSON.stringify(message)},"code":"gp_next_error"}`;
     }
   }
 
 
-  /**
-   * 把一行诊断写进 `<filesDir>/gp-next/logs/bridge.log`（可按需 hdc 拉取）。
-   * hilog 流式抓取会被并发 hdc 命令打断、持久化日志又是字典压缩的，所以自带一份。
-   * 超过 512KB 轮转成 bridge.log.1（只保留一代，避免无限增长）。
-   */
-  private appendLog(line: string): void {
-    try {
-      const logDir: string = `${this.root}/logs`;
-      const logFile: string = `${logDir}/bridge.log`;
-      this.ensureDir(logDir);
-      let size: number = 0;
-      try {
-        size = fs.statSync(logFile).size;
-      } catch (sizeErr) {
-        size = 0;
-      }
-      if (size > 512 * 1024) {
-        try {
-          fs.renameSync(logFile, `${logDir}/bridge.log.1`);
-        } catch (rotateErr) {
-          // 轮转失败就继续追加
-        }
-      }
-      const stamp: string = new Date().toISOString();
-      const file = fs.openSync(logFile, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.APPEND);
-      try {
-        fs.writeSync(file.fd, `${stamp} ${line}\n`);
-      } finally {
-        fs.closeSync(file);
-      }
-    } catch (logErr) {
-      // 日志失败不影响业务
-    }
-  }
   /** 返回值统一为 JSON 片段，交给 invoke 拼装（避免 ArkTS 里 Object 与原始类型互转的麻烦） */
   /**
    * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
@@ -308,9 +276,9 @@ export class GpNextBridge {
       case 'gp_next_quit': {
         try {
           await this.abilityContext.terminateSelf();
-          this.appendLog('[quit] terminateSelf 已调用');
+          this.diagnostics.appendLog('[quit] terminateSelf 已调用');
         } catch (quitErr) {
-          this.appendLog(`[quit-fail] ${errorText(quitErr as Object)}`);
+          this.diagnostics.appendLog(`[quit-fail] ${errorText(quitErr as Object)}`);
         }
         return 'null';
       }
@@ -327,7 +295,7 @@ export class GpNextBridge {
       case 'gp_next_verify_extension': {
         const digest: string = args && args.digest ? args.digest : '';
         const count: number = args && args.files ? args.files.length : 0;
-        this.appendLog(`[verify-extension] unsupported digest=${digest} files=${count}`);
+        this.diagnostics.appendLog(`[verify-extension] unsupported digest=${digest} files=${count}`);
         throw new Error('GP Extension 签名校验未在鸿蒙壳层实现，无法安装带 gp-extension. 前缀的扩展包');
       }
 
@@ -335,7 +303,7 @@ export class GpNextBridge {
       // 以前这类访问被 Proxy 直接返回 undefined 冒充“没有数据”，功能静默失效、极难排查。
       case 'gp_next_shell_log': {
         const message: string = args && args.message ? args.message : '';
-        this.appendLog(`[shim] ${message.substring(0, 300)}`);
+        this.diagnostics.appendLog(`[shim] ${message.substring(0, 300)}`);
         return 'null';
       }
 
@@ -414,8 +382,7 @@ export class GpNextBridge {
       case 'get_native_performance_snapshot':
         // 性能页的"原生指标"块：只填确实拿得到的（OS/架构/应用版本/PID/进程 RSS），
         // CPU 与系统内存 HarmonyOS 不给普通应用接口，显式标 unavailable。
-        NativePerf.touch();
-        return JSON.stringify(this.nativeSnapshot());
+        return this.diagnostics.nativePerformanceSnapshotJson();
 
       default:
         return this.fallback(command);
@@ -615,148 +582,8 @@ export class GpNextBridge {
     return this.packageImporter.importPackages(uris);
   }
 
-  /** 「打开目录」用：列出 gp-next 下的顶层条目（名字 + 文件数/大小），供壳层展示 */
+  /** 「打开目录」用：列出 gp-next 下的顶层条目（名字 + 文件数/大小），由诊断服务生成 */
   summarizeDataDir(): string {
-    let names: string[] = [];
-    try {
-      if (!fs.accessSync(this.root)) {
-        return 'gp-next 目录尚未创建';
-      }
-      names = fs.listFileSync(this.root);
-    } catch (err) {
-      return `读取 gp-next 目录失败：${errorText(err as Object)}`;
-    }
-    const rows: string[] = [];
-    for (const name of names) {
-      const full: string = `${this.root}/${name}`;
-      try {
-        const stat: fs.Stat = fs.lstatSync(full);
-        if (stat.isDirectory()) {
-          let count = 0;
-          try {
-            count = fs.listFileSync(full).length;
-          } catch (inner) {
-            count = 0;
-          }
-          rows.push(`${name}/ · ${count} 项`);
-        } else {
-          rows.push(`${name} · ${this.humanSize(stat.size)}`);
-        }
-      } catch (err) {
-        continue;
-      }
-    }
-    if (rows.length === 0) {
-      return 'gp-next 目录为空';
-    }
-    return `gp-next：${rows.join('　|　')}`;
-  }
-
-  private humanSize(bytes: number): string {
-    if (bytes >= 1024 * 1024) {
-      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    }
-    if (bytes >= 1024) {
-      return `${(bytes / 1024).toFixed(1)} KB`;
-    }
-    return `${bytes} B`;
-  }
-
-  private safeRemove(path: string): void {
-    this.fsService.safeRemove(path);
-  }
-
-  // ==================== 性能页原生指标 ====================
-
-  /**
-   * 应用版本；取不到返回空串（面板会显示 unavailable，不会渲染成 undefined）。
-   * 内部已 try/catch 兜底，本身不抛异常——标注 @throws 反而会让调用点触发
-   * ArkTS 28040（Function_may_throw_exceptions_Special_handling_is_required）。
-   */
-  private appVersion(): string {
-    try {
-      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-      return info.versionName ? info.versionName : '';
-    } catch (err) {
-      console.warn(`[gp-next-bridge] 读取应用版本失败: ${errorText(err as Object)}`);
-      return '';
-    }
-  }
-
-  /**
-   * 进程 RSS（字节）。
-   *
-   * HarmonyOS 没有给普通应用查询内存的公开接口（`@ohos.hidebug` 是系统应用专属），
-   * 只能试读 /proc/self/statm——第 2 列是驻留页数，页大小按 4K 算。沙箱不允许读时返回 null。
-   * 同样内部兜底、不抛异常（原因见 appVersion）。
-   */
-  private processMemoryBytes(): number | null {
-    try {
-      const statm: string = fs.readTextSync('/proc/self/statm');
-      const parts: string[] = statm.trim().split(' ');
-      if (parts.length < 2) {
-        return null;
-      }
-      const pages: number = Number(parts[1]);
-      if (!Number.isFinite(pages) || pages <= 0) {
-        return null;
-      }
-      return pages * 4096;
-    } catch (err) {
-      return null;
-    }
-  }
-
-  /**
-   * 性能页"架构"一行：deviceInfo.abiList 是 ABI 列表（如 "arm64-v8a,armeabi-v7a"），
-   * 直接展示会是一串 ABI 名；这里取首项并归一为 CPU 架构名。
-   */
-  private normalizeArch(abiList: string): string {
-    const first: string = (abiList || '').split(',')[0].trim();
-    if (first.length === 0) {
-      return 'unknown';
-    }
-    if (first === 'arm64-v8a') {
-      return 'arm64';
-    }
-    if (first === 'armeabi-v7a' || first === 'armeabi') {
-      return 'arm';
-    }
-    return first;
-  }
-
-  private nativeSnapshot(): GpNextNativeSnapshot {
-    // 采样在 taskpool 里做（见 NativePerf），这里只读缓存、不做 IPC
-    const sample: NativePerfSample | null = NativePerf.read();
-    const hasCpu: boolean = NativePerf.hasValidCpu();
-    const sampleOk: boolean = sample !== null && sample.ok;
-    const os: GpNextSnapshotOs = {
-      name: deviceInfo.osFullName,
-      longVersion: deviceInfo.osFullName,
-      arch: this.normalizeArch(deviceInfo.abiList)
-    };
-    const app: GpNextSnapshotApp = { version: this.appVersion() };
-    const proc: GpNextSnapshotProcess = {
-      pid: process.pid,
-      cpuUsage: hasCpu && sample !== null ? sample.cpu * 100 : null,
-      cpuStatus: hasCpu ? 'available' : 'warming',
-      memoryBytes: sampleOk && sample !== null ? sample.pssKb * 1024 : null
-    };
-    const system: GpNextSnapshotSystem = {
-      cpuUsage: hasCpu && sample !== null ? sample.sysCpu * 100 : null,
-      cpuStatus: hasCpu ? 'available' : 'warming',
-      usedMemoryBytes: sampleOk && sample !== null ? (sample.totalKb - sample.availKb) * 1024 : null,
-      totalMemoryBytes: sampleOk && sample !== null ? sample.totalKb * 1024 : null
-    };
-    const snapshot: GpNextNativeSnapshot = {
-      source: 'harmonyos/arkts',
-      status: 'available',
-      collectedAtMs: Date.now(),
-      os: os,
-      app: app,
-      process: proc,
-      system: system
-    };
-    return snapshot;
+    return this.diagnostics.summarizeDataDir();
   }
 }

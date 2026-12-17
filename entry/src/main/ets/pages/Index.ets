@@ -11,12 +11,11 @@ import { GPNEXT_SHIM } from '../common/GpNextShim';
 import { SettingsPanel } from '../components/SettingsPanel';
 import { StatusToast } from '../components/StatusToast';
 import { GpFloatingButton } from '../components/GpFloatingButton';
-import { RefreshVote, readDisplayInfo } from '../services/RefreshVote';
 import { PayloadServer } from '../services/PayloadServer';
-import { PanelActions } from '../services/PanelActions';
 import { PreferenceStore } from '../services/PreferenceStore';
 import { DownloadSaver } from '../services/DownloadSaver';
 import { ShellPrefs, DEFAULT_EXPECTED_REFRESH } from '../services/ShellPrefs';
+import { ShellSettingsController, ShellSettingsState } from '../services/ShellSettingsController';
 import { parseVp, computeAspectLayout } from '../common/AspectRatio';
 import { GameLoadingView } from '../components/GameLoadingView';
 import { JsDialogOverlay } from '../components/JsDialogOverlay';
@@ -40,22 +39,6 @@ const GP_BUTTON_HIDE_DELAY: number = 4000;
 const ENABLE_WEB_DEBUG: boolean = false;
 
 // 画面比例约束区间（3:2 ~ 17:9）与换算逻辑都在 common/AspectRatio.ets
-
-// ==================== 期望帧率投票（可变帧率 / LTPO） ====================
-// 背景：鸿蒙的"控帧系统"收集应用的**期望绘制帧率**参与整机刷新率决策；没有高帧率投票时，
-// 系统在无触摸/内容静止时会自适应降到 60Hz（真机实测：平板支持 30/60/90/120/144，但
-// activeMode 常驻 60，有触摸时回到 120）。本 Web 组件属系统组件，拿不到 XComponent 那套
-// 自绘制接口，只能用 displaySync 参与投票。
-//
-// 代价与限制（官方最佳实践：displaySync 滥用会增加功耗、干扰可变帧率机制）：
-//   - 应用会按期望帧率接收 Vsync（回调里刻意不做任何工作）；
-//   - 真实生效还取决于 GP-Next 面板的「帧率」设置（默认 60，设成 120 或"不限"才有意义）
-//     以及屏幕硬件能力与系统功耗策略 —— 官方原文：期望帧率"不能代表最终实际效果"。
-// 想关闭：把 ENABLE_HIGH_REFRESH_VOTE 改成 false。
-const ENABLE_HIGH_REFRESH_VOTE: boolean = true;
-const HIGH_REFRESH_EXPECTED: number = 120;
-const HIGH_REFRESH_MIN: number = 60;
-
 
 // 壳层自己的偏好键名与默认值都在 services/ShellPrefs.ets（与 PreferenceStore 分工不同）
 
@@ -100,6 +83,7 @@ struct CocosJSApp {
   /** A6.2：本次启动前暂存的待应用导入数据（非空时会被内联进注入脚本）*/
   private pendingImportJson: string = '';
   private readonly shellPrefs: ShellPrefs = new ShellPrefs();            // 壳层自己的偏好（见 services/ShellPrefs.ets）
+  private settingsController?: ShellSettingsController;
   private timeoutId?: number;
   /** 状态提示淡出后清空文案的定时器（M1：原来没跟踪，导致新提示被旧定时器立刻清空） */
   private fadeOutTimer?: number;
@@ -121,9 +105,8 @@ struct CocosJSApp {
   // true：Web 铺满整屏；false：约束在 3:2 ~ 17:9，超出部分留黑边
   @State isFillScreen: boolean = false;
 
-  /** 期望帧率投票实例（仅在页面可见期间持有，避免后台空刷帧） */
-  private readonly refreshVote: RefreshVote = new RefreshVote();   // 期望刷新率声明（见 services/RefreshVote.ets）
   private readonly preferenceStore: PreferenceStore = new PreferenceStore();   // Preferences 落盘（put 立即 + flush 去抖）
+  // 以下设置/刷新率/引擎字段是 ShellSettingsController 状态的 UI 镜像，由控制器统一写入。
   @State expectedRefresh: string = DEFAULT_EXPECTED_REFRESH;
   @State shellSettingsOpen: boolean = false;
   @State currentRefresh: number = 0;
@@ -133,8 +116,6 @@ struct CocosJSApp {
   @State frameSchedulerOn: boolean = false;      // GP-Next「实验帧率调度」是否开启（平板上会明显卡顿）
   @State schedulerFrameRate: string = '已关闭';   // 实验性页的帧率（仅在调度开启时有意义）
 
-  private schedulerWarned: boolean = false;       // 启动警告只提示一次
-  private refreshPollTimer?: number;
   // GP 按钮是否已贴边隐藏（无操作一段时间后自动隐藏，单击唤出）
   @State gpButtonHidden: boolean = false;
 
@@ -155,6 +136,27 @@ struct CocosJSApp {
       this.jsDialogKind = state.kind;
       this.jsDialogMessage = state.message;
       this.jsDialogInput = state.defaultValue;
+    });
+    // 设置/刷新率/引擎控制器也在 Web 创建前就绪；页面里的 @State 只作为 UI 镜像。
+    this.settingsController = new ShellSettingsController(this.shellPrefs, {
+      applyState: (state: ShellSettingsState): void => {
+        this.shellSettingsOpen = state.shellSettingsOpen;
+        this.isFillScreen = state.isFillScreen;
+        this.expectedRefresh = state.expectedRefresh;
+        this.currentRefresh = state.currentRefresh;
+        this.supportedRefresh = state.supportedRefresh;
+        this.engineFrameRate = state.engineFrameRate;
+        this.engineFpsMeasured = state.engineFpsMeasured;
+        this.frameSchedulerOn = state.frameSchedulerOn;
+        this.schedulerFrameRate = state.schedulerFrameRate;
+      },
+      runJs: (script: string): Promise<string> => this.runJsSafely(script),
+      notify: (message: string, duration: number): void => {
+        this.showStatusMessage(message, duration);
+      },
+      refreshWeb: (): void => {
+        this.webController.refresh();
+      }
     });
     // 打开 Web 调试（官方建议在 aboutToAppear 中设置）
     try {
@@ -236,10 +238,10 @@ struct CocosJSApp {
       this.prefs = await preferences.getPreferences(context, { name: 'game_save' });
       this.preferenceStore.attach(this.prefs);   // 交给落盘层（Web 侧白名单键的持久化）
       this.shellPrefs.attach(this.prefs);        // 交给壳层偏好（铺满 / 期望刷新率 / 提示标记）
-      // 恢复"铺满画面"偏好
-      this.isFillScreen = await this.shellPrefs.loadFillScreen();
-      // 恢复"期望刷新率"偏好（面板里可改）
-      this.expectedRefresh = await this.shellPrefs.loadExpectedRefresh();
+      // 恢复“铺满画面”与“期望刷新率”偏好（由设置控制器统一写入 UI 镜像）
+      if (this.settingsController) {
+        await this.settingsController.restorePreferences();
+      }
       // 首次启动提示一次：设置面板在长按 GP 按钮里（发现性）
       const hintSeen = await this.shellPrefs.loadHintSeen();
       if (!hintSeen) {
@@ -255,7 +257,7 @@ struct CocosJSApp {
     this.scheduleGpHide();
 
     // 期望帧率投票（页面可见期间持有；页面不可见时在 onPageHide 里停掉）
-    this.startHighRefreshVote();
+    this.settingsController?.startHighRefreshVote();
   }
 
   /**
@@ -271,111 +273,6 @@ struct CocosJSApp {
     }
     const layout = computeAspectLayout(this.containerW, this.containerH);
     return { width: layout.width, height: layout.height, x: layout.x, y: layout.y };
-  }
-
-  /**
-   * 向系统"投票"期望帧率（可变帧率机制）。
-   * 只在页面可见期间持有；回调里不做任何工作 —— 它的唯一作用是让控帧系统知道
-   * "这个页面期望高帧率"，从而在无触摸时也尽量维持高刷新率。
-   */
-  private startHighRefreshVote(): void {
-    this.stopHighRefreshVote();
-    if (!ENABLE_HIGH_REFRESH_VOTE || this.expectedRefresh === 'off') {
-      return;
-    }
-    // 期望帧率：max = 屏幕可用上限；否则取面板选择的数值
-    let expected = HIGH_REFRESH_EXPECTED;
-    if (this.expectedRefresh === 'max') {
-      if (this.supportedRefresh.length === 0) {
-        this.refreshDisplayInfo();
-      }
-      let top = 0;
-      for (let i = 0; i < this.supportedRefresh.length; i++) {
-        if (this.supportedRefresh[i] > top) {
-          top = this.supportedRefresh[i];
-        }
-      }
-      if (top > 0) {
-        expected = top;
-      }
-    } else {
-      expected = Number(this.expectedRefresh);
-      if (!Number.isFinite(expected) || expected <= 0) {
-        expected = HIGH_REFRESH_EXPECTED;
-      }
-    }
-    // 声明范围保持 [60, expected]（不是单值）：单值写法在手机上一样无效，而平板的有效性是在
-    // 这个宽松范围下验证过的 —— 具体实现与说明见 services/RefreshVote.ets 与 docs/MODULES.md。
-    this.refreshVote.start(expected, HIGH_REFRESH_MIN);
-  }
-
-  /** 停止投票并释放实例（页面不可见 / 退出时调用） */
-  private stopHighRefreshVote(): void {
-    this.refreshVote.stop();
-  }
-
-  /** 读取当前/可用屏幕刷新率（只读，仅用于面板显示） */
-  private refreshDisplayInfo(): void {
-    try {
-      const info = readDisplayInfo();
-      this.currentRefresh = info.refreshRate;
-      const next: number[] = info.supported;
-      // 仅在真正变化时写状态，避免每秒一次无谓重渲染
-      let same = next.length === this.supportedRefresh.length;
-      if (same) {
-        for (let i = 0; i < next.length; i++) {
-          if (next[i] !== this.supportedRefresh[i]) {
-            same = false;
-            break;
-          }
-        }
-      }
-      if (!same) {
-        this.supportedRefresh = next;
-      }
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`读取屏幕刷新率失败: code=${error.code}, message=${error.message}`);
-    }
-  }
-
-  /** 长按 GP 按钮：打开壳层设置面板（画面模式 + 期望刷新率） */
-  private openShellSettings(): void {
-    console.info('[shell] 打开壳层设置面板');
-    this.refreshDisplayInfo();
-    this.readEngineFrameRate();   // 只读展示：GP-Next 的「帧率」设置
-    this.measureEngineFps();      // 实测一次（约 1 秒后出结果）
-    this.shellSettingsOpen = true;
-    if (this.refreshPollTimer === undefined) {
-      this.refreshPollTimer = setInterval(() => {
-        this.refreshDisplayInfo();
-      }, 1000);
-    }
-  }
-
-  /** 关闭设置面板并停掉刷新率轮询 */
-  private closeShellSettings(): void {
-    console.info('[shell] 关闭壳层设置面板');
-    this.shellSettingsOpen = false;
-    if (this.refreshPollTimer !== undefined) {
-      clearInterval(this.refreshPollTimer);
-      this.refreshPollTimer = undefined;
-    }
-  }
-
-
-
-  /** 面板里切换期望刷新率：立即生效 + 持久化 */
-  private setExpectedRefresh(value: string): void {
-    this.expectedRefresh = value;
-    this.startHighRefreshVote();
-    const label = value === 'off' ? '关闭' : (value === 'max' ? '最高' : value + 'Hz');
-    this.showStatusMessage(`期望刷新率：${label}`, 2000);
-    this.persistExpectedRefresh();
-  }
-
-  private async persistExpectedRefresh(): Promise<void> {
-    await this.shellPrefs.saveExpectedRefresh(this.expectedRefresh);
   }
 
   /** 面板用：期望刷新率的可读文案 */
@@ -403,115 +300,6 @@ struct CocosJSApp {
   /** 面板用：屏幕刷新率档位（不带“屏幕档位：”前缀，标题由面板绘制） */
   private supportedRefreshText(): string {
     return formatSupportedRefresh(this.supportedRefresh);
-  }
-
-  /** 读页面里 GP-Next 的「帧率」设置（只读展示；设置入口在 GP-Next 面板 → 实验性） */
-  // ==================== 设置面板的动作（实现见 services/PanelActions.ets）====================
-  // 本页只负责：把结果写进 @State、以及决定要不要弹提示。
-  // 与页面 / 引擎打交道的内嵌 JS 全部在服务里（那里也写清了“壳层面板”与“GP-Next 设置”的区别）。
-
-  /** 读取「帧率上限」与「实验帧率调度」状态（打开面板时、点「↻」时调用） */
-  private async readEngineFrameRate(): Promise<void> {
-    try {
-      const readout = await PanelActions.readEngineReadout(
-        (script: string) => this.runJsSafely(script));
-      this.engineFrameRate = readout.frameRateLabel;
-      this.frameSchedulerOn = readout.schedulerOn;
-      this.schedulerFrameRate = readout.schedulerFrameRateLabel;
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`读取 GP-Next 帧率失败: code=${error.code}, message=${error.message}`);
-      this.engineFrameRate = '未知';
-    }
-  }
-
-  /**
-   * 关闭 GP-Next 的「实验帧率调度」：写回设置并重新加载页面（会让游戏重新进入）。
-   * 该调度器是纯 JS 节拍器（MessageChannel + setTimeout），在平板上会造成明显卡顿。
-   */
-  private async disableExperimentalScheduler(): Promise<void> {
-    try {
-      const ok = await PanelActions.disableScheduler(
-        (script: string) => this.runJsSafely(script));
-      if (ok) {
-        this.frameSchedulerOn = false;
-        this.showStatusMessage('已关闭「实验帧率调度」，正在重新加载页面…', 4000);
-        setTimeout(() => { this.webController.refresh(); }, 600);
-      } else {
-        this.showStatusMessage('关闭失败，请到 GP-Next 面板 → 实验性 里手动关闭', 4000);
-      }
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`关闭实验帧率调度失败: code=${error.code}, message=${error.message}`);
-      this.showStatusMessage('关闭失败，请到 GP-Next 面板 → 实验性 里手动关闭', 4000);
-    }
-  }
-
-  /** 页面加载完成后检查一次：开着实验帧率调度就提示一次 */
-  private async warnIfExperimentalSchedulerOn(): Promise<void> {
-    try {
-      const on = await PanelActions.isSchedulerOn(
-        (script: string) => this.runJsSafely(script));
-      this.frameSchedulerOn = on;
-      if (on && !this.schedulerWarned) {
-        this.schedulerWarned = true;
-        this.showStatusMessage('提示：GP-Next「实验帧率调度」已开启，平板上可能明显卡顿；长按 GP 按钮可在设置里一键关闭', 6000);
-      }
-    } catch (err) {
-      // 读不到就静默：这只是提示，不影响功能
-    }
-  }
-
-  /**
-   * 把引擎帧率上限设为「不限」：直接调用 GP-Next 暴露的 mod API（window.gpNext.setFrameRate）。
-   * 这是安全的老路径（不涉及「实验帧率调度」那个纯 JS 节拍器），用于游戏内「无限制」不生效时兜底。
-   */
-  private async forceUnlimitedFrameRate(): Promise<void> {
-    try {
-      const ok = await PanelActions.forceUnlimited(
-        (script: string) => this.runJsSafely(script));
-      if (ok) {
-        this.showStatusMessage('已把引擎上限与存档都设为「不限」（看下面"实测"确认）', 4500);
-      } else {
-        this.showStatusMessage('此负载未暴露 setFrameRate，请用游戏内扳手页面设置', 4000);
-      }
-      this.readEngineFrameRate();
-      this.measureEngineFps();
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`设置不限帧率失败: code=${error.code}, message=${error.message}`);
-      this.showStatusMessage('设置失败', 3000);
-    }
-  }
-
-  /** 实测引擎帧率：间隔约 1 秒采样两次 cc.director.getTotalFrames()（设置 ≠ 实际时能看出来） */
-  private async measureEngineFps(): Promise<void> {
-    try {
-      this.engineFpsMeasured = await PanelActions.measureFps(
-        (script: string) => this.runJsSafely(script));
-    } catch (err) {
-      this.engineFpsMeasured = '不可用';
-    }
-  }
-
-  /** 打开 GP-Next 面板（与 GP 按钮单击走同一条路径：window.gpNext.toggle → F9 兜底） */
-  private async openGpNextPanel(): Promise<void> {
-    try {
-      await PanelActions.openGpNextPanel(
-        (script: string) => this.runJsSafely(script));
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`打开 GP-Next 面板失败: code=${error.code}, message=${error.message}`);
-    }
-  }
-  /** 壳层设置面板（长按 GP 按钮打开） */
-  /** 切换 铺满 / 按比例留边，并持久化（面板里触发） */
-  /** 切换 铺满 / 按比例留边，并持久化（长按 GP-Next 按钮触发） */
-  private async toggleFillScreen(): Promise<void> {
-    this.isFillScreen = !this.isFillScreen;
-    this.showStatusMessage(this.isFillScreen ? '画面：铺满' : '画面：3:2 ~ 19:10 留边', 2000);
-
-    await this.shellPrefs.saveFillScreen(this.isFillScreen);
   }
 
   /** 让 GP 按钮在无操作一段时间后自动贴边隐藏；任何与它的交互都会重新计时 */
@@ -655,20 +443,18 @@ struct CocosJSApp {
 
   /** 页面重新可见：恢复期望帧率投票 */
   onPageShow() {
-    this.startHighRefreshVote();
+    this.settingsController?.startHighRefreshVote();
   }
 
   /** 页面不可见（切后台 / 跳转）：停止投票，避免空刷帧与额外功耗 */
   onPageHide() {
-    this.stopHighRefreshVote();
-    this.closeShellSettings();   // 顺带关掉设置面板并清理轮询定时器
+    this.settingsController?.pause();   // 停止投票、关闭设置面板并清理轮询定时器
     this.preferenceStore.flushNow();   // 页面不可见：把去抖中的存档立刻落盘
   }
 
   aboutToDisappear() {
     // 页面销毁：停掉期望帧率投票 + 关掉设置面板（清理轮询定时器）
-    this.stopHighRefreshVote();
-    this.closeShellSettings();
+    this.settingsController?.dispose();
     this.preferenceStore.flushNow();   // 页面销毁前把去抖中的存档落盘
     if (this.timeoutId) clearTimeout(this.timeoutId);
     if (this.hideButtonTimer !== undefined) {
@@ -759,7 +545,7 @@ struct CocosJSApp {
           return;
         }
         this.scheduleGpHide();       // 可见态：执行动作并重新计时
-        this.openGpNextPanel();      // 打开 GP-Next 面板（实现见 services/PanelActions.ets）
+        this.settingsController?.openGpNextPanel();      // 打开 GP-Next 面板
       },
       onLongPress: () => {
         console.info(`[shell] GP 长按 hidden=${this.gpButtonHidden}`);
@@ -769,7 +555,7 @@ struct CocosJSApp {
           return;
         }
         this.scheduleGpHide();
-        this.openShellSettings();    // 长按 = 壳层设置面板（画面模式 / 期望刷新率）
+        this.settingsController?.openShellSettings();    // 长按 = 壳层设置面板
       }
     })
   }
@@ -793,13 +579,16 @@ struct CocosJSApp {
         frameSchedulerOn: this.frameSchedulerOn,
         backupHint: this.backupHint,
         backupBusy: this.backupBusy,
-        onClose: () => { this.closeShellSettings(); },
-        onToggleFill: () => { this.toggleFillScreen(); },
-        onPickRefresh: (value: string) => { this.setExpectedRefresh(value); },
-        onRefreshEngine: () => { this.readEngineFrameRate(); this.measureEngineFps(); },
-        onForceUnlimited: () => { this.forceUnlimitedFrameRate(); },
-        onOpenGpNext: () => { this.openGpNextPanel(); },
-        onDisableScheduler: () => { this.disableExperimentalScheduler(); },
+        onClose: () => { this.settingsController?.closeShellSettings(); },
+        onToggleFill: () => { this.settingsController?.toggleFillScreen(); },
+        onPickRefresh: (value: string) => { this.settingsController?.setExpectedRefresh(value); },
+        onRefreshEngine: () => {
+          this.settingsController?.readEngineFrameRate();
+          this.settingsController?.measureEngineFps();
+        },
+        onForceUnlimited: () => { this.settingsController?.forceUnlimitedFrameRate(); },
+        onOpenGpNext: () => { this.settingsController?.openGpNextPanel(); },
+        onDisableScheduler: () => { this.settingsController?.disableExperimentalScheduler(); },
         onExportStorage: () => { this.exportStorageToFile(); },
         onImportStorage: () => { this.importStorageFromFile(); }
       })
@@ -902,7 +691,7 @@ struct CocosJSApp {
         .onProgressChange((event) => { this.progress = event.newProgress; })
         .onPageEnd(() => {
           this.isLoading = false;
-          this.warnIfExperimentalSchedulerOn();   // 实验帧率调度开着时提示一次（平板会卡）
+          this.settingsController?.warnIfExperimentalSchedulerOn();   // 实验帧率调度开着时提示一次（平板会卡）
           this.webReady = true;
           // 注册下载委托
           // 下载委托：服务负责回调与落盘，这里只把委托交给控制器

@@ -226,6 +226,17 @@ export struct SettingsPanel {
     return $r('app.color.panel_text_primary');
   }
 
+  /** 在 @Builder 内按 index 读取当前 @Prop，避免把动态文本当成按值参数导致不刷新。 */
+  private engineStatValue(index: number): string {
+    if (index === 0) {
+      return this.engineFrameRate;
+    }
+    if (index === 1) {
+      return this.schedulerFrameRate;
+    }
+    return this.engineFpsMeasured;
+  }
+
   private backupButtonBg(kind: string): ResourceColor {
     return kind === 'export' ? $r('app.color.panel_export_bg') : $r('app.color.panel_import_bg');
   }
@@ -713,13 +724,13 @@ export struct SettingsPanel {
   // ==================== 详情三：引擎帧率 ====================
 
   @Builder
-  engineStat(index: number, label: string, value: string) {
+  engineStat(index: number, label: string) {
     Column({ space: 3 }) {
       Text(label)
         .fontSize(PANEL_SMALL_FS)
         .fontColor($r('app.color.panel_text_muted'))
         .lineHeight(16)
-      Text(value)
+      Text(this.engineStatValue(index))
         .fontSize(this.isCompact() ? 15 : 17)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.engineStatColor(index))
@@ -760,19 +771,19 @@ export struct SettingsPanel {
   engineSection() {
     Column() {
       Row() {
-        this.engineStat(0, '帧率上限', this.engineFrameRate)
+        this.engineStat(0, '帧率上限')
         Divider()
           .vertical(true)
           .strokeWidth(1)
           .height(this.isCompact() ? 28 : 32)
           .color($r('app.color.panel_divider'))
-        this.engineStat(1, '实验调度', this.schedulerFrameRate)
+        this.engineStat(1, '实验调度')
         Divider()
           .vertical(true)
           .strokeWidth(1)
           .height(this.isCompact() ? 28 : 32)
           .color($r('app.color.panel_divider'))
-        this.engineStat(2, '实测帧数', this.engineFpsMeasured)
+        this.engineStat(2, '实测帧数')
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)

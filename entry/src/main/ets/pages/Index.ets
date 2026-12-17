@@ -1,5 +1,9 @@
 import { common, Want } from '@kit.AbilityKit';
 import { FilePickerHost } from '../services/files/FilePickerHost';
+import { AppDirectoryEntry, AppDirectoryService } from '../services/files/AppDirectoryService';
+import { AppDirectoryController, AppDirectoryViewState } from '../services/files/AppDirectoryController';
+import { AppStorageItem, AppStorageService } from '../services/files/AppStorageService';
+import { AppStorageController, AppStorageViewState } from '../services/files/AppStorageController';
 import { StorageBackupDeps } from '../services/storage/StorageBackup';   // A6：手动导出/导入 localStorage
 import { bundleManager } from '@kit.AbilityKit';                // A6：把应用版本写进导出文件
 import { BusinessError } from '@kit.BasicServicesKit'; // 确保已导入
@@ -71,6 +75,20 @@ struct CocosJSApp {
   // A6：数据备份（手动求全）—— 导出/导入进行中与提示文案
   @State private backupBusy: boolean = false;
   @State private backupHint: string = '';
+  // 应用目录（只读查看 gp-next）
+  private appDirectoryController?: AppDirectoryController;
+  @State private directoryPath: string = '';
+  @State private directoryEntries: AppDirectoryEntry[] = [];
+  @State private directoryError: string = '';
+  @State private directoryCanGoUp: boolean = false;
+  @State private directoryTruncated: boolean = false;
+  // 存储管理（占用统计与缓存清理）
+  private appStorageController?: AppStorageController;
+  @State private storageTotalBytes: number = 0;
+  @State private storageItems: AppStorageItem[] = [];
+  @State private storageError: string = '';
+  @State private storagePendingKind: string = '';
+  @State private storageMessage: string = '';
   private readonly shellPrefs: ShellPrefs = new ShellPrefs();            // 壳层自己的偏好（见 services/storage/ShellPrefs.ets）
   private settingsController?: ShellSettingsController;
   private timeoutId?: number;
@@ -137,6 +155,7 @@ struct CocosJSApp {
         this.jsDialogInput = state.defaultValue;
       },
       applySettingsState: (state: ShellSettingsState): void => {
+        const wasOpen: boolean = this.shellSettingsOpen;
         this.shellSettingsOpen = state.shellSettingsOpen;
         this.isFillScreen = state.isFillScreen;
         this.expectedRefresh = state.expectedRefresh;
@@ -146,6 +165,11 @@ struct CocosJSApp {
         this.engineFpsMeasured = state.engineFpsMeasured;
         this.frameSchedulerOn = state.frameSchedulerOn;
         this.schedulerFrameRate = state.schedulerFrameRate;
+        // 每次打开设置面板都刷新一次应用目录，避免展示 GP-Next 操作前的旧列表。
+        if (state.shellSettingsOpen && !wasOpen) {
+          this.appDirectoryController?.refresh();
+          this.appStorageController?.refresh();
+        }
       },
       applyInjectedScript: (baseScript: string, injectedScript: string): void => {
         this.injectedBaseScript = baseScript;
@@ -184,6 +208,24 @@ struct CocosJSApp {
     this.jsDialogController = resources.jsDialogController;
     this.settingsController = resources.settingsController;
     this.gpNextBridge = resources.gpNextBridge;
+    this.appDirectoryController = new AppDirectoryController(
+      new AppDirectoryService(resources.gpNextBridge.getRootPath()),
+      (state: AppDirectoryViewState): void => {
+        this.directoryPath = state.path;
+        this.directoryEntries = state.entries;
+        this.directoryError = state.error;
+        this.directoryCanGoUp = state.canGoUp;
+        this.directoryTruncated = state.truncated;
+      });
+    this.appStorageController = new AppStorageController(
+      new AppStorageService(resources.gpNextBridge.getRootPath()),
+      (state: AppStorageViewState): void => {
+        this.storageTotalBytes = state.totalBytes;
+        this.storageItems = state.items;
+        this.storageError = state.error;
+        this.storagePendingKind = state.pendingClearKind;
+        this.storageMessage = state.message;
+      });
 
     await coordinator.start();
 
@@ -467,6 +509,16 @@ struct CocosJSApp {
         frameSchedulerOn: this.frameSchedulerOn,
         backupHint: this.backupHint,
         backupBusy: this.backupBusy,
+        directoryPath: this.directoryPath,
+        directoryEntries: this.directoryEntries,
+        directoryError: this.directoryError,
+        directoryCanGoUp: this.directoryCanGoUp,
+        directoryTruncated: this.directoryTruncated,
+        storageTotalBytes: this.storageTotalBytes,
+        storageItems: this.storageItems,
+        storageError: this.storageError,
+        storagePendingKind: this.storagePendingKind,
+        storageMessage: this.storageMessage,
         onClose: () => { this.settingsController?.closeShellSettings(); },
         onToggleFill: () => { this.settingsController?.toggleFillScreen(); },
         onPickRefresh: (value: string) => { this.settingsController?.setExpectedRefresh(value); },
@@ -478,7 +530,21 @@ struct CocosJSApp {
         onOpenGpNext: () => { this.settingsController?.openGpNextPanel(); },
         onDisableScheduler: () => { this.settingsController?.disableExperimentalScheduler(); },
         onExportStorage: () => { this.exportStorageToFile(); },
-        onImportStorage: () => { this.importStorageFromFile(); }
+        onImportStorage: () => { this.importStorageFromFile(); },
+        onDirectoryOpen: (relativePath: string) => {
+          this.appDirectoryController?.openDirectory(relativePath);
+        },
+        onDirectoryUp: () => { this.appDirectoryController?.goUp(); },
+        onDirectoryRefresh: () => { this.appDirectoryController?.refresh(); },
+        onStorageRequestClear: (kind: string) => {
+          this.appStorageController?.requestClear(kind);
+        },
+        onStorageConfirmClear: () => {
+          this.appStorageController?.confirmClear();
+          this.appDirectoryController?.refresh();
+        },
+        onStorageCancelClear: () => { this.appStorageController?.cancelClear(); },
+        onStorageRefresh: () => { this.appStorageController?.refresh(); }
       })
     }
   }

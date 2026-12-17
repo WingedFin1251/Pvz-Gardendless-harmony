@@ -15,6 +15,10 @@ import { SettingsScreenSection } from './SettingsScreenSection';
 import { SettingsRefreshSection } from './SettingsRefreshSection';
 import { SettingsEngineSection } from './SettingsEngineSection';
 import { SettingsBackupSection } from './SettingsBackupSection';
+import { SettingsDirectorySection } from './SettingsDirectorySection';
+import { SettingsStorageSection } from './SettingsStorageSection';
+import { AppDirectoryEntry } from '../../services/files/AppDirectoryService';
+import { AppStorageItem, formatStorageBytes } from '../../services/files/AppStorageService';
 
 /**
  * 壳层设置面板（长按 GP 按钮打开）—— GP-Next 弹窗风格 · 横屏原生版。
@@ -27,7 +31,7 @@ import { SettingsBackupSection } from './SettingsBackupSection';
  *   - 底部只有一个亮绿主 CTA「完成并返回」；其余按钮为描边次按钮或蓝色轻量操作。
  * 设计约定：**本组件只负责画和转发点击**，不持有任何业务状态、不做读写。
  * 所有显示值由父组件通过 @Prop 传入；所有动作通过回调交回父组件执行。
- * 四个分区已分别拆到 SettingsScreen/Refresh/Engine/BackupSection，本组件只保留框架、导航与分区切换。
+ * 六个分区已分别拆到 SettingsScreen/Refresh/Engine/Backup/Directory/StorageSection，本组件只保留框架、导航与分区切换。
  */
 @Component
 export struct SettingsPanel {
@@ -46,6 +50,16 @@ export struct SettingsPanel {
   @Prop frameSchedulerOn: boolean = false;
   @Prop backupHint: string = '';
   @Prop backupBusy: boolean = false;
+  @Prop directoryPath: string = '';
+  @Prop directoryEntries: AppDirectoryEntry[] = [];
+  @Prop directoryError: string = '';
+  @Prop directoryCanGoUp: boolean = false;
+  @Prop directoryTruncated: boolean = false;
+  @Prop storageTotalBytes: number = 0;
+  @Prop storageItems: AppStorageItem[] = [];
+  @Prop storageError: string = '';
+  @Prop storagePendingKind: string = '';
+  @Prop storageMessage: string = '';
 
   // —— 动作（父组件实现） ——
   onClose: () => void = () => { };
@@ -57,6 +71,13 @@ export struct SettingsPanel {
   onDisableScheduler: () => void = () => { };
   onExportStorage: () => void = () => { };
   onImportStorage: () => void = () => { };
+  onDirectoryOpen: (relativePath: string) => void = (relativePath: string) => { };
+  onDirectoryUp: () => void = () => { };
+  onDirectoryRefresh: () => void = () => { };
+  onStorageRequestClear: (kind: string) => void = (kind: string) => { };
+  onStorageConfirmClear: () => void = () => { };
+  onStorageCancelClear: () => void = () => { };
+  onStorageRefresh: () => void = () => { };
 
   // —— 仅本组件使用的视图状态 ——
   @State private availW: number = 1280;
@@ -154,7 +175,16 @@ export struct SettingsPanel {
     if (index === 2) {
       return this.frameSchedulerOn ? '调度开启' : this.engineFrameRate;
     }
-    return this.backupBusy ? '处理中' : '';
+    if (index === 3) {
+      return this.backupBusy ? '处理中' : '';
+    }
+    if (index === 4) {
+      if (this.directoryError.length > 0) {
+        return '读取失败';
+      }
+      return `${this.directoryEntries.length} 项`;
+    }
+    return formatStorageBytes(this.storageTotalBytes);
   }
 
   private sectionTitle(): string {
@@ -167,7 +197,13 @@ export struct SettingsPanel {
     if (this.section === 2) {
       return '引擎帧率';
     }
-    return '数据备份';
+    if (this.section === 3) {
+      return '数据备份';
+    }
+    if (this.section === 4) {
+      return '应用目录';
+    }
+    return '存储管理';
   }
 
   private sectionSubtitle(): string {
@@ -180,7 +216,13 @@ export struct SettingsPanel {
     if (this.section === 2) {
       return 'GP-Next 的帧率上限、实验调度与实测帧数。';
     }
-    return '导出或导入全部存档与模组数据。';
+    if (this.section === 3) {
+      return '导出或导入全部存档与模组数据。';
+    }
+    if (this.section === 4) {
+      return '查看应用内 gp-next 数据目录的文件与文件夹；当前仅支持查看。';
+    }
+    return '查看各部分占用的存储容量，并可清理导入缓存、导出缓存与运行日志。';
   }
 
   // ==================== 动作转发 ====================
@@ -301,6 +343,8 @@ export struct SettingsPanel {
         this.navRow(1, '期望刷新率', $r('app.media.ic_refresh'))
         this.navRow(2, '引擎帧率', $r('app.media.ic_engine'))
         this.navRow(3, '数据备份', $r('app.media.ic_backup'))
+        this.navRow(4, '应用目录', $r('app.media.ic_folder'))
+        this.navRow(5, '存储管理', $r('app.media.ic_storage'))
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -376,13 +420,38 @@ export struct SettingsPanel {
           onOpenGpNext: () => { this.onOpenGpNext(); },
           onDisableScheduler: () => { this.onDisableScheduler(); }
         })
-      } else {
+      } else if (this.section === 3) {
         SettingsBackupSection({
           backupHint: this.backupHint,
           backupBusy: this.backupBusy,
           isCompact: this.isCompact(),
           onExportStorage: () => { this.onExportStorage(); },
           onImportStorage: () => { this.onImportStorage(); }
+        })
+      } else if (this.section === 4) {
+        SettingsDirectorySection({
+          relativePath: this.directoryPath,
+          entries: this.directoryEntries,
+          errorText: this.directoryError,
+          canGoUp: this.directoryCanGoUp,
+          truncated: this.directoryTruncated,
+          isCompact: this.isCompact(),
+          onOpenDirectory: (relativePath: string) => { this.onDirectoryOpen(relativePath); },
+          onGoUp: () => { this.onDirectoryUp(); },
+          onRefresh: () => { this.onDirectoryRefresh(); }
+        })
+      } else {
+        SettingsStorageSection({
+          totalBytes: this.storageTotalBytes,
+          items: this.storageItems,
+          errorText: this.storageError,
+          pendingClearKind: this.storagePendingKind,
+          message: this.storageMessage,
+          isCompact: this.isCompact(),
+          onRequestClear: (kind: string) => { this.onStorageRequestClear(kind); },
+          onConfirmClear: () => { this.onStorageConfirmClear(); },
+          onCancelClear: () => { this.onStorageCancelClear(); },
+          onRefresh: () => { this.onStorageRefresh(); }
         })
       }
     }

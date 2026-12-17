@@ -1,4 +1,6 @@
 import abilityTest from './Ability.test';
+import appDirectoryServiceTest from './AppDirectoryService.test';
+import appStorageServiceTest from './AppStorageService.test';
 import aspectRatioTest from './AspectRatio.test';
 import gpNextDiagnosticsTest from './GpNextDiagnostics.test';
 import gpNextDispatcherTest from './GpNextDispatcher.test';
@@ -12,6 +14,8 @@ import webSessionTest from './WebSession.test';
 
 export default function testsuite() {
   abilityTest();
+  appDirectoryServiceTest();
+  appStorageServiceTest();
   aspectRatioTest();
   gpNextDiagnosticsTest();
   gpNextDispatcherTest();

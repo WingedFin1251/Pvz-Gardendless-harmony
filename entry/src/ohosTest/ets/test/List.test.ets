@@ -8,6 +8,7 @@ import gpNextPackageImporterTest from './GpNextPackageImporter.test';
 import gpNextPackStoreTest from './GpNextPackStore.test';
 import gpNextPathGuardTest from './GpNextPathGuard.test';
 import refreshVotePresentationTest from './RefreshVotePresentation.test';
+import webSessionTest from './WebSession.test';
 
 export default function testsuite() {
   abilityTest();
@@ -20,4 +21,5 @@ export default function testsuite() {
   gpNextPackStoreTest();
   gpNextPathGuardTest();
   refreshVotePresentationTest();
+  webSessionTest();
 }

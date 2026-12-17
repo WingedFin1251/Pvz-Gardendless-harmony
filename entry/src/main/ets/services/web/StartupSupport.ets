@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
-import { GPNEXT_SHIM } from '../common/GpNextShim';
+import { GPNEXT_SHIM } from '../../common/GpNextShim';
 import { PAYLOAD_DIR } from './PayloadServer';
 
 /** 注入脚本片段名：顺序与拼接规则只在 buildStartupInjectedScript 一处维护 */

@@ -1,4 +1,3 @@
-import { webview } from '@kit.ArkWeb';
 import { common, Want } from '@kit.AbilityKit';
 import { FilePickerHost } from '../services/FilePickerHost';
 import { StorageBackupDeps } from '../services/StorageBackup';   // A6：手动导出/导入 localStorage
@@ -11,22 +10,22 @@ import { GPNEXT_SHIM } from '../common/GpNextShim';
 import { SettingsPanel } from '../components/settings/SettingsPanel';
 import { StatusToast } from '../components/StatusToast';
 import { GpFloatingButton } from '../components/GpFloatingButton';
-import { PayloadServer } from '../services/PayloadServer';
+import { GameWebView } from '../components/GameWebView';
 import { PreferenceStore } from '../services/PreferenceStore';
-import { DownloadSaver } from '../services/DownloadSaver';
 import { ShellPrefs, DEFAULT_EXPECTED_REFRESH } from '../services/ShellPrefs';
 import { ShellSettingsController, ShellSettingsState } from '../services/ShellSettingsController';
-import { parseVp, computeAspectLayout } from '../common/AspectRatio';
+import { parseVp } from '../common/AspectRatio';
 import { GameLoadingView } from '../components/GameLoadingView';
 import { JsDialogOverlay } from '../components/JsDialogOverlay';
 import { BackupActions, BackupActionCallbacks } from '../services/BackupActions';
-import { JsDialogController, JsDialogViewState } from '../services/JsDialogController';
+import { WebSession } from '../services/web/WebSession';
+import { JsDialogController, JsDialogViewState } from '../services/web/JsDialogController';
 import {
   describeRefreshVote, formatExpectedRefresh, formatSupportedRefresh, RefreshVoteView
 } from '../services/RefreshVotePresentation';
 import {
   buildStartupInjectedScript, findMissingPayloadFiles, StartupScriptBundle
-} from '../services/StartupSupport';
+} from '../services/web/StartupSupport';
 
 
 // GP 入口按钮的无操作自动贴边隐藏延迟（ms）。
@@ -44,19 +43,18 @@ const ENABLE_WEB_DEBUG: boolean = false;
 
 
 // ==================== 负载目录 ====================
-// 负载放在 rawfile/<PAYLOAD_DIR> 下；前缀规则、LRU 缓存与 MIME 都由 services/PayloadServer.ets
+// 负载放在 rawfile/<PAYLOAD_DIR> 下；前缀规则、LRU 缓存与 MIME 都由 services/web/PayloadServer.ets
 // 统一负责（单一真相点：想改名只改那里的常量 + .gitignore 一行）。
 // 触摸/性能补丁的源文件（留在 rawfile 根，由壳层读入后注入页面，不再依赖 HTML 引用）
 // 注入脚本拆成三个职责文件（同一 document-start 脚本内按序拼接）：
 //   storageBridge.js（A1 镜像 + A6 导入导出）→ perfHooks.js（渲染档位/降频）→ touchPatch.js（触摸翻译）
 // 顺序敏感：A6 的同步导入调用在整条脚本**末尾**，必须晚于 setItem 钩子安装。
-// 具体片段名、拼接与负载自检见 services/StartupSupport.ets。
+// 具体片段名、拼接与负载自检见 services/web/StartupSupport.ets。
 
 
 @Entry
 @Component
 struct CocosJSApp {
-  private webController: webview.WebviewController = new webview.WebviewController();
   // 注入到页面的脚本 = GPNEXT_SHIM（接管 __TAURI_INTERNALS__）+ touchPatch.js（触摸/性能补丁）。
   // 必须合成**一条** ScriptItem：javaScriptOnDocumentStart 按**字典序**而不是数组序执行
   //（SDK 原文：executed in the lexicographic order instead of array sequence），
@@ -76,7 +74,6 @@ struct CocosJSApp {
   /** A6.2：注入脚本的"不含导入数据"的基底（shim + touchPatch）；重载时以它为底重新拼接 */
   private injectedBaseScript: string = GPNEXT_SHIM;
   private readonly filePickerHost: FilePickerHost = new FilePickerHost();
-  private readonly downloadSaver: DownloadSaver = new DownloadSaver();   // 下载回调 + 落盘（见 services/DownloadSaver.ets）
   // A6：数据备份（手动求全）—— 导出/导入进行中与提示文案
   @State private backupBusy: boolean = false;
   @State private backupHint: string = '';
@@ -91,6 +88,8 @@ struct CocosJSApp {
   private prefs?: preferences.Preferences;
   // GP-Next 原生桥：把网页侧的 Tauri 命令（fs / 另存为 / 打开目录）落到 filesDir/gp-next
   private gpNextBridge?: GpNextBridge;
+  // Web 对页能力（controller / JS / 代理 / 下载 / Cookie / 资源拦截），第一个 await 前创建
+  private webSession?: WebSession;
 
   @State downloadStatus: string = '';
   @State statusOpacity: number = 1;
@@ -130,6 +129,30 @@ struct CocosJSApp {
   private jsDialogController?: JsDialogController;
 
   async aboutToAppear() {
+    // ⚠️ WebSession 必须最先同步创建：SettingsController、桥和 GameWebView 都依赖它，
+    // 且必须在 aboutToAppear 的第一个 await 之前完成初始化。
+    this.webSession = new WebSession({
+      openExternal: (url: string): void => {
+        this.openExternal(url);
+      },
+      pickSavePathStrict: (fileName: string): Promise<string | null> => {
+        return this.filePickerHost.pickSaveTargetStrict(fileName);
+      },
+      getContext: (): common.UIAbilityContext | undefined => {
+        return this.getUIContext()?.getHostContext() as common.UIAbilityContext;
+      },
+      updateDownloadProgress: (percent: number): void => {
+        // 仅当当前文案是"下载中"才刷新百分比，避免覆盖刚弹出的其它提示
+        if (this.downloadStatus.startsWith('下载中')) {
+          this.downloadStatus = `下载中: ${percent}%`;
+        }
+      },
+      notify: (message: string, duration: number): void => {
+        this.showStatusMessage(message, duration);
+      },
+      loadRawFile: (path: string): Resource => $rawfile(path)
+    });
+    this.webSession.setDebuggingAccess(ENABLE_WEB_DEBUG);
     // 网页弹框控制器必须在 Web 创建前就绪；这里只把控制器状态映射到本页 @State。
     this.jsDialogController = new JsDialogController((state: JsDialogViewState) => {
       this.jsDialogVisible = state.visible;
@@ -150,22 +173,14 @@ struct CocosJSApp {
         this.frameSchedulerOn = state.frameSchedulerOn;
         this.schedulerFrameRate = state.schedulerFrameRate;
       },
-      runJs: (script: string): Promise<string> => this.runJsSafely(script),
+      runJs: (script: string): Promise<string> => this.runJs(script),
       notify: (message: string, duration: number): void => {
         this.showStatusMessage(message, duration);
       },
       refreshWeb: (): void => {
-        this.webController.refresh();
+        this.webSession?.refresh();
       }
     });
-    // 打开 Web 调试（官方建议在 aboutToAppear 中设置）
-    try {
-      webview.WebviewController.setWebDebuggingAccess(ENABLE_WEB_DEBUG);
-      console.info(`Web 调试: ${ENABLE_WEB_DEBUG ? '已开启' : '已关闭'}`);
-    } catch (err) {
-      const error = err as BusinessError;
-      console.error(`设置 Web 调试失败: code=${error.code}, message=${error.message}`);
-    }
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     if (!context) {
       console.error('获取 Context 失败');
@@ -178,7 +193,7 @@ struct CocosJSApp {
     // ⚠️ 建桥必须放在**本函数第一个 await 之前**！
     // aboutToAppear 是 async 的，框架**不等它** —— 只保证"第一个 await 之前的同步部分"
     // 早于 build()/onControllerAttached 完成。曾把读暂存位的 await 插在建桥之前，
-    // 结果 onControllerAttached 先跑、registerGpNextBridge() 看到 gpNextBridge 还是 undefined
+    // 结果 onControllerAttached 先跑、WebSession 注册原生桥时看到 gpNextBridge 还是 undefined
     // ⇒ 跳过注册 ⇒ 页面 document-start 调 __gpNextNative.invoke 报"原生桥尚未就绪"
     // ⇒ 负载 beforeEngineImport 的 fs|exists 失败 ⇒ Cocos 启动失败 ⇒ 触发负载的 startup-recovery。
     // 原生桥需要宿主提供三件事：打开外链、另存为、导入数据包
@@ -260,21 +275,6 @@ struct CocosJSApp {
     this.settingsController?.startHighRefreshVote();
   }
 
-  /**
-   * 当前比例布局（M2）。
-   * 由 containerW / containerH / isFillScreen 三个状态**直接推导**，不再用 4 个 @State 手工同步：
-   * 任一状态变化都会让 build() 重跑，这里自然重算 —— 少了"忘了在某个入口补算一次"的隐患。
-   * 纯计算仍在 common/AspectRatio.ets 的 computeAspectLayout。
-   */
-  private webLayout(): WebLayout {
-    // 尚未测量到容器尺寸，或处于铺满模式：交给 100% 尺寸
-    if (this.containerW <= 0 || this.containerH <= 0 || this.isFillScreen) {
-      return { width: '100%', height: '100%', x: 0, y: 0 };
-    }
-    const layout = computeAspectLayout(this.containerW, this.containerH);
-    return { width: layout.width, height: layout.height, x: layout.x, y: layout.y };
-  }
-
   /** 面板用：期望刷新率的可读文案 */
   private expectedRefreshLabel(): string {
     return formatExpectedRefresh(this.expectedRefresh);
@@ -327,7 +327,7 @@ struct CocosJSApp {
   }
 
 
-  /** 弹出网页对话框；状态、超时与 JsResult 生命周期见 services/JsDialogController.ets */
+  /** 弹出网页对话框；状态、超时与 JsResult 生命周期见 services/web/JsDialogController.ets */
   private showJsDialog(kind: string, message: string, defaultValue: string,
     reply: (ok: boolean, text: string) => void): void {
     this.jsDialogController?.show(kind, message, defaultValue, reply);
@@ -363,20 +363,6 @@ struct CocosJSApp {
       });
   }
 
-  /** 注册 GP-Next 原生桥：注入脚本通过 window.__gpNextNative.invoke 调用它 */
-  private registerGpNextBridge(): void {
-    if (!this.gpNextBridge) {
-      console.error('GP-Next 原生桥未初始化，跳过注册');
-      return;
-    }
-    try {
-      this.webController.registerJavaScriptProxy(this.gpNextBridge, '__gpNextNative', ['invoke']);
-      console.info('GP-Next 原生桥已注册: __gpNextNative.invoke');
-    } catch (err) {
-      console.error('注册 GP-Next 原生桥失败', err);
-    }
-  }
-
   /**
    * 「打开目录」：桌面版会拉起资源管理器；鸿蒙的应用沙箱是私有的，系统文件管理器进不来，
    * 所以改成**把 gp-next 目录内容列出来**（比之前会弹一个不相关的导入选择器要诚实）。
@@ -410,7 +396,7 @@ struct CocosJSApp {
     // 导入的是磁盘上的包，需要让面板重新扫描。注意 gpNext 的公开 API 里并没有 reload，
     // 所以直接点补丁页的"重新加载所有补丁"按钮（导入入口就在该页，按钮必定已在 DOM 中）。
     try {
-      await this.webController.runJavaScript(`(function(){
+      await this.runJs(`(function(){
         var hits = Array.prototype.slice.call(document.querySelectorAll('button')).filter(function (b) {
           return /重新加载所有补丁|Reload All Patches/i.test(b.innerText || '');
         });
@@ -420,24 +406,6 @@ struct CocosJSApp {
       })();`);
     } catch (err) {
       console.error('通知 GP-Next 重载失败', err);
-    }
-  }
-
-  // 在 onControllerAttached 中注册代理
-  private registerNativeStorage() {
-    try {
-      this.webController.registerJavaScriptProxy(
-        this,
-        'NativeStorage',
-        ['saveToNative', 'loadFromNative', 'persistedKeys']
-      );
-      // ⚠️ 这里**不要**再调 refresh()。
-      // 官方开发指南《前端页面调用应用侧函数》写得很明确：
-      //   · 在 onControllerAttached（页面加载**前**）注册 ⇒ 官方原话「在页面加载前注册，页面加载完成后生效」，无需 refresh；
-      //   · 只有在 onPageEnd（页面加载**后**）注册，才需要 refresh 重新加载才生效。
-      // 而本页面的两个代理都在 onControllerAttached 里注册，原来那句 refresh() 只会白白多加载一遍整页。
-    } catch (err) {
-      console.error('注册 NativeStorage 失败', err);
     }
   }
 
@@ -602,148 +570,42 @@ struct CocosJSApp {
       // ⚠️ 启动确定性：脚本就绪前不创建 Web（见 injectedScriptReady 的注释）。
       // 未就绪时给一个纯黑加载态，通常只出现一两帧。
       if (this.injectedScriptReady) {
-        Web({ src: "https://cocos.local/game/index.html",
-        controller: this.webController,
-        renderMode: RenderMode.ASYNC_RENDER // 不阻塞ArkUI主线程
-      })
-        .width(this.webLayout().width)
-        .height(this.webLayout().height)
-        .position({ x: this.webLayout().x, y: this.webLayout().y })   // 比例留边时居中，四周黑边由根 Stack 提供
-        .backgroundColor(Color.Black)
-        .javaScriptAccess(true)
-        .domStorageAccess(true)
-        .mediaPlayGestureAccess(false)
-        .enableWebAVSession(false)
-        // @SuppressWarnings syscap
-        .overviewModeAccess(false)       // 禁用概览模式（减少手势处理开销）
-        .zoomAccess(false)               // 禁用缩放（游戏不需要）
-        .verticalScrollBarAccess(false)
-        // 网页里 window.open / target=_blank 需要开启多窗口，且必须实现 onWindowNew（否则 render 进程阻塞）。
-        // 我们不创建新窗口：外部 http(s) 链接交给系统浏览器，其余一律置 null 通知内核。
-        .multiWindowAccess(true)
-        .onWindowNew((event) => {
-          const target: string = event.targetUrl;
-          const isExternal: boolean = (target.startsWith('http://') || target.startsWith('https://'))
-            && !target.startsWith('https://cocos.local/');
-          if (isExternal) {
-            this.openExternal(target);
+        GameWebView({
+          controller: this.webSession?.getController(),
+          script: this.injectedScript,
+          isFillScreen: this.isFillScreen,
+          containerW: this.containerW,
+          containerH: this.containerH,
+          onControllerAttachedEvent: () => {
+            // onControllerAttached 在页面加载前触发；NativeStorage 宿主仍传页面实例 this。
+            this.webSession?.registerPageProxies(this, this.gpNextBridge);
+          },
+          onPageBeginEvent: () => {
+            this.isLoading = true;
+            this.webReady = false;
+          },
+          onProgressEvent: (percent: number) => {
+            this.progress = percent;
+          },
+          onPageEndEvent: () => {
+            this.isLoading = false;
+            this.settingsController?.warnIfExperimentalSchedulerOn();
+            this.webReady = true;
+            this.webSession?.onPageEnd();
+          },
+          onWindowOpen: (target: string) => {
+            this.webSession?.handleWindowNew(target);
+          },
+          onInterceptRequestEvent: (url: string) => {
+            return this.webSession ? this.webSession.servePayload(url) : null;
+          },
+          onLoadInterceptEvent: (url: string, isMainFrame: boolean): boolean => {
+            return this.webSession ? this.webSession.shouldInterceptLoad(url, isMainFrame) : false;
+          },
+          showJsDialog: (kind: string, message: string, defaultValue: string,
+            reply: (ok: boolean, text: string) => void): void => {
+            this.showJsDialog(kind, message, defaultValue, reply);
           }
-          event.handler.setWebController(null);
-        })
-        // ArkWeb 无默认弹框：alert / confirm / prompt 全部由壳层自绘并回调 JsResult。
-        // 否则网页侧 confirm() 恒为 false、prompt() 恒为 null，且不回调会阻塞 render 进程。
-        .onAlert((event) => {
-          this.showJsDialog('alert', event.message, '', (ok: boolean) => {
-            if (ok) {
-              event.result.handleConfirm();
-            } else {
-              event.result.handleCancel();
-            }
-          });
-          return true;
-        })
-        .onConfirm((event) => {
-          this.showJsDialog('confirm', event.message, '', (ok: boolean) => {
-            if (ok) {
-              event.result.handleConfirm();
-            } else {
-              event.result.handleCancel();
-            }
-          });
-          return true;
-        })
-        .onPrompt((event) => {
-          this.showJsDialog('prompt', event.message, event.value, (ok: boolean, text: string) => {
-            if (ok) {
-              event.result.handlePromptConfirm(text);
-            } else {
-              event.result.handleCancel();
-            }
-          });
-          return true;
-        })
-        // 控制台只转发 warn/error，并 return true 抑制 ArkWeb 的默认日志：官方《Web帧率问题分析》
-        // 把「大量 JSB 任务阻塞应用主线程」列为丢帧典型根因，而逐条 console 回传正是这种逐帧 JSB；
-        // 游戏的 info 级日志在运行期没有价值，丢弃可显著减少跨进程调用。
-        .onConsole((event) => {
-          const message = event.message;
-          const level = message.getMessageLevel();
-          if (level === MessageLevel.Warn || level === MessageLevel.Error) {
-            console.info(`[web-console][${level}] ${message.getMessage()}` +
-              ` (${message.getSourceId()}:${message.getLineNumber()})`);
-          }
-          return true;
-        })
-        // 在页面自身脚本之前注入：GPNEXT_SHIM（Tauri 兼容层）+ touchPatch.js（触摸/性能补丁 + localStorage 白名单桥）。
-        // 注：0.14.0 负载的 index.html 自带一个残缺 polyfill（只在 __TAURI_INTERNALS__ 缺失时才装），
-        // 0.15.0 负载已无该 polyfill；存档落盘这条链路完全由 touchPatch.js 的白名单负责（见 docs/MODULES.md）。
-        .javaScriptOnDocumentStart([{ script: this.injectedScript, scriptRules: ['*'] }])
-        .onControllerAttached(() => {
-          // 这里注册即可：onControllerAttached 在页面加载前触发，注册后随本次加载生效（官方指南），
-          // 因此两个注册方法内部都不需要再调 refresh()。
-          this.registerNativeStorage();  // 注册 localStorage 持久化代理
-          this.registerGpNextBridge();   // 注册 GP-Next 原生桥（__gpNextNative.invoke）
-        })
-        .onPageBegin(() => {
-          this.isLoading = true;
-          this.webReady = false;
-        })
-        .onProgressChange((event) => { this.progress = event.newProgress; })
-        .onPageEnd(() => {
-          this.isLoading = false;
-          this.settingsController?.warnIfExperimentalSchedulerOn();   // 实验帧率调度开着时提示一次（平板会卡）
-          this.webReady = true;
-          // 注册下载委托
-          // 下载委托：服务负责回调与落盘，这里只把委托交给控制器
-          try {
-            this.webController.setDownloadDelegate(this.setupDownloadDelegate());
-            console.log('下载委托已注册');
-          } catch (err) {
-            console.error('注册下载委托失败:', err);
-          }
-          // Cookie 持久化（可选）
-          try {
-            webview.WebCookieManager.saveCookieAsync(() => console.log('Cookie 已保存'));
-          } catch (err) { console.error('保存 Cookie 失败', err); }
-        })
-        .onInterceptRequest((event) => {
-          if (!event) return null;
-          // 负载请求一律交给 PayloadServer：前缀规则、路径校验、MIME 都在那里。
-          // 只传 `$rawfile`（Resource）—— 内核自己读文件，内容不进 ArkTS 堆（见 docs/perf/RESOURCE_CACHE_AB.md）。
-          // 必须同步：onInterceptRequest 要当场返回响应。
-          // ⚠️ 必须自己接住异常：这里是 ArkWeb 的回调，抛出去会变成框架侧的异常路径。
-          try {
-            return PayloadServer.serve(
-              event.request.getRequestUrl(),
-              (path: string) => $rawfile(path));
-          } catch (err) {
-            const serveError = err as BusinessError;
-            console.error(`负载请求处理失败，按原方式加载: code=${serveError.code}, message=${serveError.message}`);
-            return null;
-          }
-        })
-        .onLoadIntercept((event) => {
-          if (!event) return false;
-          const url = event.data.getRequestUrl();
-
-          // 1. 特殊协议一律放行（data:/blob:/javascript:/about:/chrome:/arkweb:）
-          if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            return false;
-          }
-
-          // 2. 仅拦截主框架导航，子资源请求（图片/脚本/XHR）放行
-          if (!event.data.isMainFrame()) {
-            return false;
-          }
-
-          // 3. 游戏内部资源放行
-          if (url.startsWith("https://cocos.local/")) {
-            return false;
-          }
-
-          // 4. 外部链接 → 跳转系统浏览器（viewData + browsable；openLink 依赖域名校验，仅作兜底）
-          this.openExternal(url);
-          return true;
         })
       } else {
         GameLoadingView()
@@ -803,20 +665,17 @@ struct CocosJSApp {
    * `runJavaScript` 会抛（控制器未绑定 / 调用线程不对等），这里统一记日志后**原样抛出** ——
    * 所有调用点都已有 try/catch，行为与改动前一致；包一层只为满足 ArkTS Check 的"特殊处理"要求。
    */
-  private async runJsSafely(script: string): Promise<string> {
-    try {
-      return await this.webController.runJavaScript(script);
-    } catch (err) {
-      const error = err as BusinessError;
-      console.warn(`runJavaScript 失败: code=${error.code}, message=${error.message}`);
-      throw new Error(`runJavaScript 失败: code=${error.code}, message=${error.message}`);
+  private runJs(script: string): Promise<string> {
+    if (!this.webSession) {
+      return Promise.reject(new Error('WebSession 未初始化'));
     }
+    return this.webSession.runJs(script);
   }
 
   private buildBackupDeps(): StorageBackupDeps {
     const context = this.getUIContext()?.getHostContext() as common.UIAbilityContext;
     return {
-      runJs: (script: string): Promise<string> => this.runJsSafely(script),
+      runJs: (script: string): Promise<string> => this.runJs(script),
       pickSavePath: (fileName: string): Promise<string | null> => this.filePickerHost.pickSaveTarget(fileName),
       pickStorageFile: (): Promise<string | null> => this.filePickerHost.pickStorageFile(),
       notify: (message: string, duration: number): void => { this.showStatusMessage(message, duration); },
@@ -831,7 +690,7 @@ struct CocosJSApp {
         // 等一帧让组件取到新 attribute，再整页重载
         setTimeout(() => {
           try {
-            this.webController.refresh();
+            this.webSession?.refresh();
           } catch (refreshErr) {
             const refreshError = refreshErr as BusinessError;
             console.error(`重新加载页面失败: code=${refreshError.code}, message=${refreshError.message}`);
@@ -853,32 +712,4 @@ struct CocosJSApp {
     }
   }
 
-  private setupDownloadDelegate(): webview.WebDownloadDelegate {
-    return this.downloadSaver.install({
-      updateProgress: (percent: number) => {
-        // 仅当当前文案是"下载中"才刷新百分比，避免覆盖刚弹出的其它提示
-        if (this.downloadStatus.startsWith('下载中')) {
-          this.downloadStatus = `下载中: ${percent}%`;
-        }
-      },
-      notify: (message: string, duration: number) => {
-        this.showStatusMessage(message, duration);
-      },
-      pickSavePath: (fileName: string) => {
-        // 用严格版：失败会抛错，DownloadSaver 就不会把"权限被拒"误报成"已取消下载"
-        return this.filePickerHost.pickSaveTargetStrict(fileName);
-      },
-      getContext: () => {
-        return this.getUIContext()?.getHostContext() as common.UIAbilityContext;
-      }
-    });
-  }
-}
-
-/** M2：比例布局的推导结果（单位 vp / 百分比） */
-interface WebLayout {
-  width: Length;
-  height: Length;
-  x: number;
-  y: number;
 }

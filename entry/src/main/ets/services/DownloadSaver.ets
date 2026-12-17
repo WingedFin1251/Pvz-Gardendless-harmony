@@ -40,7 +40,7 @@ export class DownloadSaver {
   private finalSaveUri: string = '';
 
   /**
-   * 注册四个回调并返回底层委托；页面把返回值交给 `webController.setDownloadDelegate`。
+   * 注册四个回调并返回底层委托；WebSession 把返回值交给 controller.setDownloadDelegate。
    */
   install(callbacks: DownloadSaverCallbacks): webview.WebDownloadDelegate {
     this.callbacks = callbacks;

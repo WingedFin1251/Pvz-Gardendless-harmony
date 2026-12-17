@@ -8,7 +8,7 @@ import { BusinessError } from '@kit.BasicServicesKit'; // 确保已导入
 
 import { GpNextBridge } from '../services/gpnext/GpNextBridge';
 import { GPNEXT_SHIM } from '../common/GpNextShim';
-import { SettingsPanel } from '../components/SettingsPanel';
+import { SettingsPanel } from '../components/settings/SettingsPanel';
 import { StatusToast } from '../components/StatusToast';
 import { GpFloatingButton } from '../components/GpFloatingButton';
 import { PayloadServer } from '../services/PayloadServer';

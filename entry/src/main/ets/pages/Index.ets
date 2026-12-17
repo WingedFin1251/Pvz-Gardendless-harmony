@@ -6,7 +6,7 @@ import { bundleManager } from '@kit.AbilityKit';                // A6：把应�
 import { preferences } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit'; // 确保已导入
 
-import { GpNextBridge } from '../services/GpNextBridge';
+import { GpNextBridge } from '../services/gpnext/GpNextBridge';
 import { GPNEXT_SHIM } from '../common/GpNextShim';
 import { SettingsPanel } from '../components/SettingsPanel';
 import { StatusToast } from '../components/StatusToast';

@@ -1,6 +1,7 @@
 import abilityTest from './Ability.test';
 import aspectRatioTest from './AspectRatio.test';
 import gpNextDiagnosticsTest from './GpNextDiagnostics.test';
+import gpNextDispatcherTest from './GpNextDispatcher.test';
 import gpNextExportServiceTest from './GpNextExportService.test';
 import gpNextFsServiceTest from './GpNextFsService.test';
 import gpNextPackageImporterTest from './GpNextPackageImporter.test';
@@ -12,6 +13,7 @@ export default function testsuite() {
   abilityTest();
   aspectRatioTest();
   gpNextDiagnosticsTest();
+  gpNextDispatcherTest();
   gpNextExportServiceTest();
   gpNextFsServiceTest();
   gpNextPackageImporterTest();

@@ -3,9 +3,9 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import fileUri from '@ohos.file.fileuri';
 import { util } from '@kit.ArkTS';
 import { abilityDelegatorRegistry } from '@kit.TestKit';
-import { GpNextFsService } from '../../../main/ets/services/GpNextFsService';
-import { GpNextPackageImporter } from '../../../main/ets/services/GpNextPackageImporter';
-import { GpNextPathGuard } from '../../../main/ets/services/GpNextPathGuard';
+import { GpNextFsService } from '../../../main/ets/services/gpnext/GpNextFsService';
+import { GpNextPackageImporter } from '../../../main/ets/services/gpnext/GpNextPackageImporter';
+import { GpNextPathGuard } from '../../../main/ets/services/gpnext/GpNextPathGuard';
 
 const WRAPPED_ZIP_B64: string = 'UEsDBBQAAAAIAOuVkV3nmozMJgAAACsAAAAVAAAAV3JhcHBlZFBhY2svcGFjay5qc29uq1bKS8xNVbJSCkktLglITM5W0lEqLc1MAYqUAEV0C4BCumCBWgBQSwMEFAAAAAgA65WRXcho5XIMAAAACgAAABQAAABXcmFwcGVkUGFjay9kYXRhLnR4dMtIzcnJVyhITM4GAFBLAQIUABQAAAAIAOuVkV3nmozMJgAAACsAAAAVAAAAAAAAAAAAAACAAQAAAABXcmFwcGVkUGFjay9wYWNrLmpzb25QSwECFAAUAAAACADrlZFdyGjlcgwAAAAKAAAAFAAAAAAAAAAAAAAAgAFZAAAAV3JhcHBlZFBhY2svZGF0YS50eHRQSwUGAAAAAAIAAgCFAAAAlwAAAAAA';
 const NOPACK_ZIP_B64: string = 'UEsDBBQAAAAIAOuVkV2krOISFwAAABUAAAAIAAAAbm90ZS50eHTLzSwuzsxLVyhITM5WyE3My0xLLS4BAFBLAQIUABQAAAAIAOuVkV2krOISFwAAABUAAAAIAAAAAAAAAAAAAACAAQAAAABub3RlLnR4dFBLBQYAAAAAAQABADYAAAA9AAAAAAA=';

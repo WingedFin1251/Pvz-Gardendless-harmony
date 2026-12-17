@@ -1,6 +1,6 @@
 import { describe, it, expect } from '@ohos/hypium';
-import { GpNextPathGuard } from '../../../main/ets/services/GpNextPathGuard';
-import { GpNextOptions } from '../../../main/ets/services/GpNextTypes';
+import { GpNextPathGuard } from '../../../main/ets/services/gpnext/GpNextPathGuard';
+import { GpNextOptions } from '../../../main/ets/services/gpnext/GpNextTypes';
 
 function caughtMessage(action: () => void): string {
   try {

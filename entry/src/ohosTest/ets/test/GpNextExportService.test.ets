@@ -1,13 +1,13 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { abilityDelegatorRegistry } from '@kit.TestKit';
-import { GpNextExportService } from '../../../main/ets/services/GpNextExportService';
-import { GpNextFsService } from '../../../main/ets/services/GpNextFsService';
-import { GpNextPackageImporter } from '../../../main/ets/services/GpNextPackageImporter';
-import { GpNextPathGuard } from '../../../main/ets/services/GpNextPathGuard';
+import { GpNextExportService } from '../../../main/ets/services/gpnext/GpNextExportService';
+import { GpNextFsService } from '../../../main/ets/services/gpnext/GpNextFsService';
+import { GpNextPackageImporter } from '../../../main/ets/services/gpnext/GpNextPackageImporter';
+import { GpNextPathGuard } from '../../../main/ets/services/gpnext/GpNextPathGuard';
 import {
   GpNextArgs, GpNextNotify, GpNextPickSaveTarget
-} from '../../../main/ets/services/GpNextTypes';
+} from '../../../main/ets/services/gpnext/GpNextTypes';
 
 function removeTree(path: string): void {
   try {

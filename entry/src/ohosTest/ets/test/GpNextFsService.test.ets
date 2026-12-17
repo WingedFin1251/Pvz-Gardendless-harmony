@@ -1,9 +1,9 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { abilityDelegatorRegistry } from '@kit.TestKit';
-import { GpNextFsService } from '../../../main/ets/services/GpNextFsService';
-import { GpNextPathGuard } from '../../../main/ets/services/GpNextPathGuard';
-import { GpNextDirEntry, GpNextFileInfo } from '../../../main/ets/services/GpNextTypes';
+import { GpNextFsService } from '../../../main/ets/services/gpnext/GpNextFsService';
+import { GpNextPathGuard } from '../../../main/ets/services/gpnext/GpNextPathGuard';
+import { GpNextDirEntry, GpNextFileInfo } from '../../../main/ets/services/gpnext/GpNextTypes';
 
 function caughtMessage(action: () => void): string {
   try {

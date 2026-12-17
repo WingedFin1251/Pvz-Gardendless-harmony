@@ -9,35 +9,14 @@ import { GpNextPackageImporter } from './GpNextPackageImporter';
 import { GpNextPackStore } from './GpNextPackStore';
 import { GpNextPathGuard } from './GpNextPathGuard';
 import {
-  GpNextArgs, GpNextBytesValue, GpNextDialogFilter, GpNextDirEntry,
-  GpNextFileInfo, GpNextHeaders, GpNextImportPackages, GpNextNativeSnapshot,
-  GpNextNotify, GpNextOpenExternal, GpNextOptions, GpNextPackFile,
-  GpNextPackIndexEnvelope, GpNextPickOpenTargets, GpNextPickSaveTarget,
-  GpNextRequest, GpNextScrollSensitivity, GpNextSettingsFile, GpNextSnapshotApp, GpNextSnapshotOs,
-  GpNextSnapshotProcess, GpNextSnapshotSystem
+  GpNextArgs, GpNextBytesValue, GpNextDialogFilter, GpNextHeaders, GpNextImportPackages,
+  GpNextOpenExternal, GpNextOptions, GpNextPackFile, GpNextPackIndexEnvelope,
+  GpNextPickOpenTargets, GpNextRequest
 } from './GpNextTypes';
 
 /**
- * GP-Next 原生桥：把网页侧的 Tauri 命令落到应用私有目录。
- *
- * 为什么需要它：GP-Next 的所有非内存功能（数据包 / 补丁 / 手动编辑 / 设置 / 导出）都经
- * `plugin:fs|*`、`plugin:dialog|*`、`plugin:opener|*` 调 Tauri 后端；HAP 里原本只有一个
- * localStorage 假文件系统，导致写入静默失败、zip 读不出、数据包无处导入。这里用真实文件系统
- * 替换它，目录为 `<filesDir>/gp-next/{packs,patches,__gpn_edits}`。
- *
- * 协议细节（来自 payload 的 @tauri-apps/plugin-fs 绑定，必须逐条对齐）：
- *  - `read_text_file` / `read_file` 的返回值会被 `Uint8Array.from(...)` + `TextDecoder` 处理 →
- *    必须回传字节，故统一以 `{ "__gpNextBytes": base64 }` 形式给注入脚本还原；
- *  - `write_text_file` 的路径在**第三参** `headers.path`（URI 编码），体是 Uint8Array（已是 base64）；
- *  - `read_dir` 的条目必须带正确的 `isFile`（假 FS 就是把这个判反了，导致 `*.zip` 被当成目录跳过）。
- *
- * 未兼容命令**刻意抛错**而不是返回 null：宁可让面板看到明确的失败，也不要"看似成功、实际没做"。
- *
- * ⚠️ 例外：0.16.1 起 payload 在**启动最前面**加了一道"云存档日志"检查 —— 它调 `cloud_journal_read`，
- * 返回 null 表示"没有未完成的云操作"（放行），而**抛错会被当成致命错误**：
- * 实测缺该命令时游戏停在「云存档恢复尚未完成 / CLOUD_RECOVERY_INVALID」页面，完全不启动。
- * 因此云存档这一组命令按"本壳层没有云后端"的**真实语义**回值：
- * 日志不存在 ⇒ null；信任通道不可用 ⇒ {available:false}；纯上报型 ⇒ 静默接受。
+ * GP-Next Tauri 命令分发器：把路径/文件系统/对话框/包存储/云/性能等命令路由到领域服务与宿主回调。
+ * 保持 GpNextBridge.invoke 的返回契约；未兼容命令由 fallback 显式报错。
  */
 
 function errorText(err: Object): string {
@@ -48,7 +27,7 @@ function errorText(err: Object): string {
   return String(err);
 }
 
-export class GpNextBridge {
+export class GpNextDispatcher {
   private openExternalHandler: GpNextOpenExternal;
   private importPackagesHandler: GpNextImportPackages;
   private pickOpenTargetsHandler: GpNextPickOpenTargets;
@@ -59,78 +38,39 @@ export class GpNextBridge {
   private readonly packageImporter: GpNextPackageImporter;
   private readonly exportService: GpNextExportService;
   private baseDir: string;
-  private root: string;
   private incomingDir: string;
   private base64: util.Base64Helper = new util.Base64Helper();
   /** 0.16.31：electronAPI.quit() 需要退出应用 */
   private abilityContext: common.UIAbilityContext;
 
   constructor(context: common.UIAbilityContext,
+    pathGuard: GpNextPathGuard,
+    fsService: GpNextFsService,
+    packStore: GpNextPackStore,
+    packageImporter: GpNextPackageImporter,
+    exportService: GpNextExportService,
+    diagnostics: GpNextDiagnostics,
     openExternal: GpNextOpenExternal,
-    pickSaveTarget: GpNextPickSaveTarget,
     importPackages: GpNextImportPackages,
-    pickOpenTargets: GpNextPickOpenTargets,
-    notify: GpNextNotify) {
+    pickOpenTargets: GpNextPickOpenTargets) {
     this.openExternalHandler = openExternal;
     this.importPackagesHandler = importPackages;
     this.pickOpenTargetsHandler = pickOpenTargets;
     this.abilityContext = context;
-    this.pathGuard = new GpNextPathGuard(context.filesDir);
-    this.fsService = new GpNextFsService(this.pathGuard);
-    this.diagnostics = new GpNextDiagnostics(this.pathGuard, this.fsService);
-    this.packageImporter = new GpNextPackageImporter(this.pathGuard, this.fsService);
-    this.exportService = new GpNextExportService(this.pathGuard, this.fsService, this.packageImporter,
-      pickSaveTarget, notify, (line: string): void => {
-        this.diagnostics.appendLog(line);
-      });
-    this.packStore = new GpNextPackStore(this.pathGuard, this.fsService, (line: string): void => {
-      this.diagnostics.appendLog(line);
-    });
-    this.baseDir = this.pathGuard.getBaseDir();
-    this.root = this.pathGuard.getRoot();
-    this.incomingDir = this.pathGuard.getIncomingDir();
-    this.fsService.ensureBaseDirs();
-    console.info(`[gp-next-bridge] 数据根目录: ${this.root}`);
-    this.fsService.migrateLegacyExports();
-    this.fsService.seedDefaultSettings();
+    this.pathGuard = pathGuard;
+    this.fsService = fsService;
+    this.diagnostics = diagnostics;
+    this.packStore = packStore;
+    this.packageImporter = packageImporter;
+    this.exportService = exportService;
+    this.baseDir = pathGuard.getBaseDir();
+    this.incomingDir = pathGuard.getIncomingDir();
   }
 
-  /** GP-Next 数据目录（含 packs/patches/__gpn_edits） */
-  getRootPath(): string {
-    return this.root;
-  }
-
-  /**
-   * 注入脚本的调用入口：接收 JSON 请求，返回 JSON 响应。
-   * 响应形如 {"ok":true,"value":...} 或 {"ok":false,"error":"...","code":"gp_next_error"}。
-   */
-  async invoke(requestJson: string): Promise<string> {
-    let command: string = '';
-    try {
-      const request = JSON.parse(requestJson) as GpNextRequest;
-      command = request.command;
-      const valueJson: string = await this.dispatch(request);
-      return `{"ok":true,"value":${valueJson}}`;
-    } catch (err) {
-      const message = errorText(err as Object);
-      // GP-Next 大量使用"探测式读取"（例如逐类型检查 __gpn_edits 里有没有手工编辑覆盖），
-      // 文件不存在是它的正常分支。打 ERROR 会在每次启动时刷出上百行 hilog，这里降到 debug。
-      if (message.startsWith('File not found:')) {
-        console.debug(`[gp-next-bridge] ${command} 未命中: ${message}`);
-        this.diagnostics.appendLog(`[miss] ${command} ${message}`);
-      } else {
-        console.error(`[gp-next-bridge] ${command} 失败: ${message}`);
-        this.diagnostics.appendLog(`[fail] ${command} ${message}`);
-      }
-      return `{"ok":false,"error":${JSON.stringify(message)},"code":"gp_next_error"}`;
-    }
-  }
-
-
-  /** 返回值统一为 JSON 片段，交给 invoke 拼装（避免 ArkTS 里 Object 与原始类型互转的麻烦） */
   /**
    * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
-   */  private async dispatch(request: GpNextRequest): Promise<string> {
+   */
+  async dispatch(request: GpNextRequest): Promise<string> {
     const command: string = request.command;
     const args: GpNextArgs | undefined = request.args;
     switch (command) {
@@ -149,12 +89,12 @@ export class GpNextBridge {
       }
       case 'plugin:path|dirname': {
         const path = this.requirePath(args);
-        return JSON.stringify(this.dirname(path));
+        return JSON.stringify(this.pathGuard.dirname(path));
       }
       // 0.16.27 新增：Tauri 的 path.join(...segments)。见 joinPath 的语义说明。
       case 'plugin:path|join': {
         const segments: string[] = args && args.paths ? args.paths : [];
-        return JSON.stringify(this.joinPath(segments));
+        return JSON.stringify(this.pathGuard.joinPath(segments));
       }
       // 0.16.27 新增：多屏全屏（移动端没有显示器概念）⇒ 静默接受
       case 'plugin:window|set_fullscreen_on_monitor':
@@ -163,8 +103,8 @@ export class GpNextBridge {
       // ---- 文件系统 ----
       case 'plugin:fs|read_text_file':
       case 'plugin:fs|read_file': {
-        const target = this.resolve(this.requirePath(args), this.effectiveOptions(request));
-        const bytes = this.readBytes(target);
+        const target = this.pathGuard.resolve(this.requirePath(args), this.effectiveOptions(request));
+        const bytes = this.fsService.readBytes(target);
         const value: GpNextBytesValue = { __gpNextBytes: this.base64.encodeToStringSync(bytes) };
         return JSON.stringify(value);
       }
@@ -174,8 +114,8 @@ export class GpNextBridge {
       }
       case 'plugin:fs|lstat':
       case 'plugin:fs|stat': {
-        const target = this.resolve(this.requirePath(args), this.effectiveOptions(request));
-        return JSON.stringify(this.statInfo(target, command === 'plugin:fs|lstat'));
+        const target = this.pathGuard.resolve(this.requirePath(args), this.effectiveOptions(request));
+        return JSON.stringify(this.fsService.statInfo(target, command === 'plugin:fs|lstat'));
       }
       case 'plugin:fs|rename': {
         if (!args || !args.oldPath || !args.newPath) {
@@ -184,32 +124,32 @@ export class GpNextBridge {
         const options: GpNextOptions | undefined = this.effectiveOptions(request);
         const oldOptions: GpNextOptions = { baseDir: options ? options.oldPathBaseDir : undefined };
         const newOptions: GpNextOptions = { baseDir: options ? options.newPathBaseDir : undefined };
-        const oldTarget = this.resolve(args.oldPath, oldOptions);
-        const newTarget = this.resolve(args.newPath, newOptions);
-        this.ensureDir(this.dirname(newTarget));
+        const oldTarget = this.pathGuard.resolve(args.oldPath, oldOptions);
+        const newTarget = this.pathGuard.resolve(args.newPath, newOptions);
+        this.fsService.ensureDir(this.pathGuard.dirname(newTarget));
         fs.renameSync(oldTarget, newTarget);
         return 'null';
       }
       case 'plugin:fs|read_dir': {
-        const target = this.resolve(this.requirePath(args), this.effectiveOptions(request));
-        return JSON.stringify(this.readDir(target));
+        const target = this.pathGuard.resolve(this.requirePath(args), this.effectiveOptions(request));
+        return JSON.stringify(this.fsService.readDir(target));
       }
       case 'plugin:fs|exists': {
-        const target = this.resolve(this.requirePath(args), this.effectiveOptions(request));
+        const target = this.pathGuard.resolve(this.requirePath(args), this.effectiveOptions(request));
         return fs.accessSync(target) ? 'true' : 'false';
       }
       case 'plugin:fs|mkdir': {
         const options = this.effectiveOptions(request);
-        const target = this.resolve(this.requirePath(args), options);
+        const target = this.pathGuard.resolve(this.requirePath(args), options);
         const recursive = !options || options.recursive === undefined ? true : options.recursive;
-        this.ensureDir(target, recursive);
+        this.fsService.ensureDir(target, recursive);
         return 'null';
       }
       case 'plugin:fs|remove': {
         const options = this.effectiveOptions(request);
-        const target = this.resolve(this.requirePath(args), options);
+        const target = this.pathGuard.resolve(this.requirePath(args), options);
         // Tauri 的 remove 只有显式传 recursive:true 才删非空目录；这里保持一致（默认 false）
-        this.removePath(target, options !== undefined && options.recursive === true);
+        this.fsService.removePath(target, options !== undefined && options.recursive === true);
         return 'null';
       }
 
@@ -227,7 +167,7 @@ export class GpNextBridge {
           console.info('[gp-next-bridge] 用户取消了选择');
           return 'null';
         }
-        this.ensureDir(this.incomingDir);
+        this.fsService.ensureDir(this.incomingDir);
         const accepted: string[] = [];
         for (const uri of picked) {
           if (directory) {
@@ -418,15 +358,8 @@ export class GpNextBridge {
 
   // ==================== 路径与沙箱 ====================
 
-  private dirname(path: string): string {
-    return this.pathGuard.dirname(path);
-  }
-
-  private joinPath(segments: string[]): string {
-    return this.pathGuard.joinPath(segments);
-  }
-
-  private requirePath(args: GpNextArgs | undefined): string {    const path: string | undefined = args ? args.path : undefined;
+  private requirePath(args: GpNextArgs | undefined): string {
+    const path: string | undefined = args ? args.path : undefined;
     if (!path || path.trim().length === 0) {
       throw new Error('GP-Next 文件路径为空');
     }
@@ -450,36 +383,6 @@ export class GpNextBridge {
       }
     }
     return request.options;
-  }
-
-  /**
-   * 归一化并把路径限制在应用私有目录内：
-   * 相对路径挂在 filesDir 下（Tauri 的 baseDir=14 语义），绝对路径必须落在沙箱内；
-   * 拒绝任何 . / .. 段，避免越过沙箱。
-   */
-  private resolve(rawPath: string, options: GpNextOptions | undefined): string {
-    return this.pathGuard.resolve(rawPath, options);
-  }
-
-  /**
-   * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
-   */
-  private ensureDir(path: string, recursive: boolean = true): void {
-    this.fsService.ensureDir(path, recursive);
-  }
-
-  // ==================== 文件读写 ====================
-
-  /**
-   * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
-   */
-  private readBytes(path: string): Uint8Array {
-    return this.fsService.readBytes(path);
-  }
-
-  /** Tauri FileInfo：lstat/stat 的返回值（见 GpNextFileInfo 的说明） */
-  private statInfo(path: string, noFollow: boolean): GpNextFileInfo {
-    return this.fsService.statInfo(path, noFollow);
   }
 
   /**
@@ -510,43 +413,18 @@ export class GpNextBridge {
         `optionsKeys=[${optionsKeys}] headersKeys=[${headersKeys}]`);
       throw new Error('GP-Next 写入路径缺失（headers.path）');
     }
-    const target = this.resolve(path, this.effectiveOptions(request));
+    const target = this.pathGuard.resolve(path, this.effectiveOptions(request));
     const bytes: Uint8Array = args && args.__gpNextBytes
       ? this.base64.decodeSync(args.__gpNextBytes)
       : new Uint8Array(0);
     // 导出链路：0 字节且命中另存为登记时由导出服务中止，不能把空文件交给用户。
     this.exportService.beforeWrite(target, bytes.byteLength);
-    this.ensureDir(this.dirname(target));
+    this.fsService.ensureDir(this.pathGuard.dirname(target));
     // P1：沙箱内写入改**原子发布**（同目录 tmp → rename），避免写一半被杀留下半截 JSON。
     // ⚠️ 只对沙箱路径做；picker 返回的外部 URI 不支持 rename（见 copyPath 的分支）。
-    const written: number = this.writeBytesAtomic(target, bytes);
+    const written: number = this.fsService.writeBytesAtomic(target, bytes);
     this.exportService.afterWrite(target, written);
     return null;
-  }
-
-  /**
-   * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
-   */
-  private writeBytesAtomic(target: string, bytes: Uint8Array): number {
-    return this.fsService.writeBytesAtomic(target, bytes);
-  }
-
-  /**
-   * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
-   */
-  private readDir(path: string): GpNextDirEntry[] {
-    return this.fsService.readDir(path);
-  }
-
-  /**
-   * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
-   */
-  private removePath(path: string, recursive: boolean): void {
-    this.fsService.removePath(path, recursive);
-  }
-
-  private removeDirectoryRecursive(path: string): void {
-    this.fsService.removeDirectoryRecursive(path);
   }
 
   /** plugin:dialog|open 的 filters → 不带点的后缀数组 */
@@ -570,20 +448,5 @@ export class GpNextBridge {
       }
     }
     return result;
-  }
-
-  // ==================== 数据包导入 ====================
-
-  /**
-   * 导入用户选中的数据包（.zip）与单文件补丁（.json/.json5）。
-   * 移动端没有"数据包目录"可让用户丢文件，只能由壳层代劳。
-   */
-  async importPackages(uris: string[]): Promise<string> {
-    return this.packageImporter.importPackages(uris);
-  }
-
-  /** 「打开目录」用：列出 gp-next 下的顶层条目（名字 + 文件数/大小），由诊断服务生成 */
-  summarizeDataDir(): string {
-    return this.diagnostics.summarizeDataDir();
   }
 }

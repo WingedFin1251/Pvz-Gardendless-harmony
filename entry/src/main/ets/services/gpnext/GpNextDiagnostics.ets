@@ -2,7 +2,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { process } from '@kit.ArkTS';
 import { bundleManager } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
-import { NativePerf, NativePerfSample } from './NativePerf';
+import { NativePerf, NativePerfSample } from '../NativePerf';
 import { GpNextFsService } from './GpNextFsService';
 import { GpNextPathGuard } from './GpNextPathGuard';
 import {

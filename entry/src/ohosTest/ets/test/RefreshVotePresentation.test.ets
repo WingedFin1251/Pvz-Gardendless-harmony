@@ -3,7 +3,7 @@ import {
   describeRefreshVote,
   formatExpectedRefresh,
   formatSupportedRefresh
-} from '../../../main/ets/services/RefreshVotePresentation';
+} from '../../../main/ets/services/settings/RefreshVotePresentation';
 
 /** RefreshVotePresentation 纯函数测试：不依赖真机显示服务，只验证展示文案与语义色调。 */
 export default function refreshVotePresentationTest() {

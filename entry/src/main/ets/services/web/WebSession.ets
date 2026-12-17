@@ -1,7 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { DownloadSaver } from '../DownloadSaver';
+import { DownloadSaver } from '../files/DownloadSaver';
 import { GpNextBridge } from '../gpnext/GpNextBridge';
 import { PayloadServer } from './PayloadServer';
 

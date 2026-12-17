@@ -1,10 +1,10 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { FilePickerHost } from '../FilePickerHost';
-import { PreferenceStore } from '../PreferenceStore';
-import { ShellPrefs } from '../ShellPrefs';
-import { ShellSettingsController, ShellSettingsState } from '../ShellSettingsController';
+import { FilePickerHost } from '../files/FilePickerHost';
+import { PreferenceStore } from '../storage/PreferenceStore';
+import { ShellPrefs } from '../storage/ShellPrefs';
+import { ShellSettingsController, ShellSettingsState } from '../settings/ShellSettingsController';
 import { GpNextBridge } from '../gpnext/GpNextBridge';
 import { JsDialogController, JsDialogViewState } from './JsDialogController';
 import {

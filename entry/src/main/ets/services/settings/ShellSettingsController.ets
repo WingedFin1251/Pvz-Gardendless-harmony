@@ -1,7 +1,7 @@
 import { BusinessError } from '@kit.BasicServicesKit';
 import { PanelActions } from './PanelActions';
-import { RefreshVote, readDisplayInfo } from './RefreshVote';
-import { DEFAULT_EXPECTED_REFRESH, ShellPrefs } from './ShellPrefs';
+import { RefreshVote, readDisplayInfo } from '../performance/RefreshVote';
+import { DEFAULT_EXPECTED_REFRESH, ShellPrefs } from '../storage/ShellPrefs';
 
 // 期望帧率投票开关与默认范围（原先在 Index.ets）。
 // 背景：鸿蒙的控帧系统收集应用的“期望绘制帧率”参与整机刷新率决策；这属于偏好声明，不是锁帧。

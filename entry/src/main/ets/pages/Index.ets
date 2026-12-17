@@ -1,6 +1,6 @@
 import { common, Want } from '@kit.AbilityKit';
-import { FilePickerHost } from '../services/FilePickerHost';
-import { StorageBackupDeps } from '../services/StorageBackup';   // A6：手动导出/导入 localStorage
+import { FilePickerHost } from '../services/files/FilePickerHost';
+import { StorageBackupDeps } from '../services/storage/StorageBackup';   // A6：手动导出/导入 localStorage
 import { bundleManager } from '@kit.AbilityKit';                // A6：把应用版本写进导出文件
 import { BusinessError } from '@kit.BasicServicesKit'; // 确保已导入
 
@@ -10,18 +10,18 @@ import { SettingsPanel } from '../components/settings/SettingsPanel';
 import { StatusToast } from '../components/StatusToast';
 import { GpFloatingButton } from '../components/GpFloatingButton';
 import { GameWebView } from '../components/GameWebView';
-import { PreferenceStore } from '../services/PreferenceStore';
-import { ShellPrefs, DEFAULT_EXPECTED_REFRESH } from '../services/ShellPrefs';
-import { ShellSettingsController, ShellSettingsState } from '../services/ShellSettingsController';
+import { PreferenceStore } from '../services/storage/PreferenceStore';
+import { ShellPrefs, DEFAULT_EXPECTED_REFRESH } from '../services/storage/ShellPrefs';
+import { ShellSettingsController, ShellSettingsState } from '../services/settings/ShellSettingsController';
 import { parseVp } from '../common/AspectRatio';
 import { GameLoadingView } from '../components/GameLoadingView';
 import { JsDialogOverlay } from '../components/JsDialogOverlay';
-import { BackupActions, BackupActionCallbacks } from '../services/BackupActions';
+import { BackupActions, BackupActionCallbacks } from '../services/storage/BackupActions';
 import { WebSession } from '../services/web/WebSession';
 import { JsDialogController, JsDialogViewState } from '../services/web/JsDialogController';
 import {
   describeRefreshVote, formatExpectedRefresh, formatSupportedRefresh, RefreshVoteView
-} from '../services/RefreshVotePresentation';
+} from '../services/settings/RefreshVotePresentation';
 import {
   StartupCoordinator, StartupHooks, StartupResources
 } from '../services/web/StartupCoordinator';
@@ -33,7 +33,7 @@ const GP_BUTTON_HIDE_DELAY: number = 4000;
 
 // 画面比例约束区间（3:2 ~ 17:9）与换算逻辑都在 common/AspectRatio.ets
 
-// 壳层自己的偏好键名与默认值都在 services/ShellPrefs.ets（与 PreferenceStore 分工不同）
+// 壳层自己的偏好键名与默认值都在 services/storage/ShellPrefs.ets（与 PreferenceStore 分工不同）
 
 
 // ==================== 负载目录 ====================
@@ -71,7 +71,7 @@ struct CocosJSApp {
   // A6：数据备份（手动求全）—— 导出/导入进行中与提示文案
   @State private backupBusy: boolean = false;
   @State private backupHint: string = '';
-  private readonly shellPrefs: ShellPrefs = new ShellPrefs();            // 壳层自己的偏好（见 services/ShellPrefs.ets）
+  private readonly shellPrefs: ShellPrefs = new ShellPrefs();            // 壳层自己的偏好（见 services/storage/ShellPrefs.ets）
   private settingsController?: ShellSettingsController;
   private timeoutId?: number;
   /** 状态提示淡出后清空文案的定时器（M1：原来没跟踪，导致新提示被旧定时器立刻清空） */
@@ -200,7 +200,7 @@ struct CocosJSApp {
     return formatExpectedRefresh(this.expectedRefresh);
   }
 
-  /** 面板用：期望刷新率投票的结构化展示（纯计算见 services/RefreshVotePresentation.ets） */
+  /** 面板用：期望刷新率投票的结构化展示（纯计算见 services/settings/RefreshVotePresentation.ets） */
   private refreshVoteInfo(): RefreshVoteView {
     return describeRefreshVote(this.expectedRefresh, this.currentRefresh, this.supportedRefresh);
   }
@@ -352,7 +352,7 @@ struct CocosJSApp {
 
   }
 
-  // ==================== NativeStorage 代理方法（实现见 services/PreferenceStore.ets）====================
+  // ==================== NativeStorage 代理方法（实现见 services/storage/PreferenceStore.ets）====================
   // ⚠️ 这两个方法**必须留在页面上**、名字与签名不能变：
   //    页面是用 registerJavaScriptProxy(this, 'NativeStorage', [...]) 把自己注册成代理的，
   //    换成别的对象会改变代理调用里的 this 绑定（第 4 步拆分就踩过这个坑，已回退）。
@@ -567,7 +567,7 @@ struct CocosJSApp {
     };
   }
 
-  /** A6：导出当前全部 localStorage 到用户选择的位置（编排见 services/BackupActions.ets） */
+  /** A6：导出当前全部 localStorage 到用户选择的位置（编排见 services/storage/BackupActions.ets） */
   private async exportStorageToFile(): Promise<void> {
     if (this.backupBusy) { return; }
     await new BackupActions(this.buildBackupDeps(), this.backupCallbacks()).exportAll();

@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { FilePickerHelper } from '../common/FilePickerHelper';
+import { FilePickerHelper } from './FilePickerHelper';
 
 /**
  * 宿主对文件选择器的统一封装：选择器初始化、取消/失败语义与用户提示都留在这一层；

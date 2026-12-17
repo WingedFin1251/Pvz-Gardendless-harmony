@@ -2,7 +2,7 @@
  * 壳层设置面板的「动作层」。
  *
  * ⚠️ 注意区分两个容易混淆的“设置”：
- *   · **壳层自己的偏好**（期望刷新率 / 铺满留边 / 提示只看一次）→ `services/ShellPrefs.ets`，写 **Preferences**
+ *   · **壳层自己的偏好**（期望刷新率 / 铺满留边 / 提示只看一次）→ `services/storage/ShellPrefs.ets`，写 **Preferences**
  *   · **页面里的 GP-Next 设置存储** `localStorage['gp-next-settings']`（帧率上限 / 实验开关 / overlayHotkey）
  *     → **本模块只是“读它、改它”，它归 GP-Next 自己所有**，并不在 Preferences 里
  *       （只有进了 `touchPatch.js` 白名单的键才会被镜像进 Preferences —— 见 docs/MODULES.md）

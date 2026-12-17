@@ -4,10 +4,10 @@ import { BusinessError } from '@kit.BasicServicesKit';
 /**
  * 壳层**自己**的偏好读写。
  *
- * ⚠️ 与 `services/PreferenceStore.ets` 分工不同，别混：
+ * ⚠️ 与 `services/storage/PreferenceStore.ets` 分工不同，别混：
  *   · **本文件**：壳层自己的键 —— `webview_fullscreen`（铺满/留边）、`expected_refresh`（期望刷新率）、
  *     `settings_hint_seen`（首次提示只弹一次）。键名与默认值都定义在这里，页面只调用方法。
- *   · `services/PreferenceStore.ets`：**网页侧**白名单键（`PvZ2_PlayerProperties` / `PvZ2_Settings`）
+ *   · `services/storage/PreferenceStore.ets`：**网页侧**白名单键（`PvZ2_PlayerProperties` / `PvZ2_Settings`）
  *     的上报落盘与 `flush()` 去抖。
  * 两者共用同一个 Preferences store（`game_save`），但键名各自独立、互不影响。
  *

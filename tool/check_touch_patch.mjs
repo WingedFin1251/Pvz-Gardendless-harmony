@@ -589,7 +589,7 @@ test('㉘ 双指死区内小幅移动：不发 wheel，松手仍只发右键', (
   m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 105), p(2, 140, 105)] });   // 中点仅 +5px
   assert.equal(m.events.filter((e) => e.type === 'wheel').length, 0, '死区内不得发 wheel');
   m.fire('touchend', { target: m.canvas, points: [] });
-  m.tick(20);
+  m.tick(80);                      // 右键 up 也要等满帧闸门
   assert.equal(m.events.filter((e) => e.type === 'wheel').length, 0, '松手后仍不应有 wheel');
   assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 2).length, 1, '仍应发一次右键 down');
   assert.equal(m.events.filter((e) => e.type === 'mouseup' && e.button === 2).length, 1, '仍应发一次右键 up');
@@ -639,6 +639,29 @@ test('㉛ 左键发出后的拖拽：小于 3px 的连续移动仍逐帧派发 m
   assert.equal(moveCount(), startMoves + 2, '连续小步拖动应逐帧继续派发 move');
   m.fire('touchend', { target: m.canvas, points: [] });
   m.tick(60);
+});
+
+test('㉜ 双指右键：定位 move 先于右键 down，右键 up 按帧闸门延后发送', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 120, 100), p(2, 160, 100)] });
+  m.tick(10);
+  m.fire('touchend', { target: m.canvas, points: [] });
+  const rightDowns = () => m.events.filter((e) => e.type === 'mousedown' && e.button === 2);
+  const rightUps = () => m.events.filter((e) => e.type === 'mouseup' && e.button === 2);
+  assert.equal(rightDowns().length, 1, '右键 down 应正常发出');
+  assert.equal(rightUps().length, 0, '右键 up 不得与 down 同步连发');
+  const moveIdx = m.events.findIndex((e) => e.type === 'mousemove');
+  const rightDownIdx = m.events.findIndex((e) => e.type === 'mousedown' && e.button === 2);
+  assert.ok(moveIdx >= 0 && moveIdx < rightDownIdx, '定位 move 必须先于右键 down');
+  assert.equal(rightDowns()[0].at, 10, '右键 down 应在双击松手时立即发出');
+  m.tick(20);                      // t=30，第 1 个 rAF(26)
+  assert.equal(rightUps().length, 0, '右键 up 在第 1 帧后不得发出');
+  m.tick(16);                      // t=46，第 2 个 rAF(42)
+  assert.equal(rightUps().length, 0, '右键 up 在第 2 帧后不得发出');
+  m.tick(16);                      // t=62，第 3 个 rAF(58)
+  assert.equal(rightUps().length, 1, '右键 up 应在 3 帧且 >=40ms 后发出');
+  assert.ok(rightUps()[0].at - rightDowns()[0].at >= 48,
+    '右键 down→up 间隔应至少 3 个 16ms rAF（实际 ' + (rightUps()[0].at - rightDowns()[0].at) + 'ms）');
 });
 
 

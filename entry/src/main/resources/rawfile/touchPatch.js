@@ -301,6 +301,12 @@ function pushMoveBarrier(target, touch) {
     return item;
 }
 
+/** 在队列尾部追加一枚不应越过按钮队列的定位 move（双指右键定位用）。 */
+function pushMoveEvent(target, touch) {
+    _inputQueue.push({ kind: 'move', target: target, touch: touch });
+    pumpInputQueue();
+}
+
 function removeQueuedPressEvents(press) {
     if (!press) {
         return;
@@ -661,18 +667,15 @@ document.addEventListener("touchend", function(event) {
     if (event.touches.length === 0) {
         // 双指轻点（未滚动）→ 合成右键：先 move 定位，再 down/up（button=2）
         if (_twoFingerTap && !_twoFingerTap.moved && _gestureTarget) {
+            var rightTarget = _gestureTarget;
             _pendingMove = null;
             _moveScheduled = false;
             var rf = { clientX: _twoFingerTap.x, clientY: _twoFingerTap.y, screenX: _twoFingerTap.x, screenY: _twoFingerTap.y };
-            try {
-                _gestureTarget.dispatchEvent(createMouseEvent("mousemove", rf, 0));
-                _gestureTarget.dispatchEvent(createMouseEvent("mousedown", rf, 2));
-                _gestureTarget.dispatchEvent(createMouseEvent("mouseup", rf, 2));
-            } catch (e) {
-                console.error('[TouchPatch] 双指右键派发失败: ' + (e && e.message ? e.message : String(e)));
-            }
-            // 右键 down/up 是直发事件，但同样会触发游戏冷却；让后续左键点击等待足够间隔。
-            resetButtonGate();
+            // 右键同样受游戏 2 帧冷却约束：定位 move 与 down/up 统一入 FIFO，
+            // 右键 down 立即定位/按下，右键 up 等按钮闸门满足后再发（不再同步连发被吞）。
+            pushMoveEvent(rightTarget, rf);
+            pushButtonEvent("mousedown", rightTarget, rf, 2, null);
+            pushButtonEvent("mouseup", rightTarget, rf, 2, null);
         }
         _twoFingerTap = null;
         _twoFingerScrollActive = false;

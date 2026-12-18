@@ -105,6 +105,9 @@ export class StartupCoordinator {
       notify: (message: string, duration: number): void => {
         hooks.notify(message, duration);
       },
+      applyControlMode: (mode: string): void => {
+        this.webSession.setControlMode(mode);
+      },
       refreshWeb: (): void => {
         this.webSession.refresh();
       }
@@ -141,8 +144,9 @@ export class StartupCoordinator {
   /**
    * 异步启动段：
    * 1) 先读取待应用导入暂存（它会被内联进 document-start 脚本）；
-   * 2) 拼接注入脚本并打开 injectedScriptReady 闸门（失败用初值放行），自检负载；
-   * 3) 恢复 Preferences、设置偏好与首次提示。
+   * 2) 恢复 Preferences（含操控方式）并同步给 WebSession，早于负载路由；
+   * 3) 拼接注入脚本并打开 injectedScriptReady 闸门（失败用初值放行），自检负载；
+   * 4) 首次启动提示。
    */
   async start(): Promise<void> {
     const context: common.UIAbilityContext = this.deps.context;
@@ -152,6 +156,7 @@ export class StartupCoordinator {
     try {
       const prefs = await preferences.getPreferences(context, { name: 'game_save' });
       this.deps.preferenceStore.attach(prefs);
+      this.deps.shellPrefs.attach(prefs);
       const staged: string = await this.deps.preferenceStore.getPendingImport();
       if (staged.length > 0) {
         this.pendingImportJson = staged;
@@ -162,6 +167,16 @@ export class StartupCoordinator {
       const error = err as BusinessError;
       console.error(`读取待应用导入数据失败: code=${error.code}, message=${error.message}`);
     }
+
+    // 操控方式（以及铺满/刷新率）必须先于 injectedScriptReady 恢复：
+    // Web 创建后立刻会请求 /assets/main/index.js，路由需要正确的模式。
+    try {
+      await this.settingsController.restorePreferences();
+    } catch (err) {
+      const error = err as BusinessError;
+      console.error(`恢复壳层偏好失败: code=${error.code}, message=${error.message}`);
+    }
+    this.webSession.setControlMode(this.settingsController.getControlMode());
 
     // 注入脚本组装（shim → storage → perf → touch → 待应用导入数据）与负载自检都在服务里。
     // 读文件失败也要放行（用初值=仅 shim），否则页面永远停在加载态。
@@ -179,16 +194,8 @@ export class StartupCoordinator {
       this.hooks.notify(`负载缺失: ${missing.join('、')}`, 8000);
     }
 
-    // 初始化 Preferences（恢复壳层偏好与设置面板状态）
+    // 首次启动提示一次：设置面板在长按 GP 按钮里（发现性）
     try {
-      // M3：两种重载都有效 —— 官方文档把 Options 形式标为「10+」（API 10 新增能力），
-      // 并没有废弃 getPreferences(context, name: string)。这里用 Options 形式只是因为键名显式、不易写错。
-      const prefs = await preferences.getPreferences(context, { name: 'game_save' });
-      this.deps.preferenceStore.attach(prefs);   // 交给落盘层（Web 侧白名单键的持久化）
-      this.deps.shellPrefs.attach(prefs);        // 交给壳层偏好（铺满 / 期望刷新率 / 提示标记）
-      // 恢复“铺满画面”与“期望刷新率”偏好（由设置控制器统一写入页面 @State 镜像）
-      await this.settingsController.restorePreferences();
-      // 首次启动提示一次：设置面板在长按 GP 按钮里（发现性）
       const hintSeen: boolean = await this.deps.shellPrefs.loadHintSeen();
       if (!hintSeen) {
         this.hooks.notify('提示：长按右下角 GP 按钮可打开设置', 5000);

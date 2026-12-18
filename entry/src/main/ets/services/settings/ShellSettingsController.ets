@@ -2,6 +2,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { PanelActions } from './PanelActions';
 import { RefreshVote, readDisplayInfo } from '../performance/RefreshVote';
 import { DEFAULT_EXPECTED_REFRESH, ShellPrefs } from '../storage/ShellPrefs';
+import { CONTROL_MODE_TOUCH, controlModeLabel, normalizeControlMode } from '../../common/ControlMode';
 
 // 期望帧率投票开关与默认范围（原先在 Index.ets）。
 // 背景：鸿蒙的控帧系统收集应用的“期望绘制帧率”参与整机刷新率决策；这属于偏好声明，不是锁帧。
@@ -14,6 +15,7 @@ const HIGH_REFRESH_MIN: number = 60;
 export interface ShellSettingsState {
   shellSettingsOpen: boolean;
   isFillScreen: boolean;
+  controlMode: string;
   expectedRefresh: string;
   currentRefresh: number;
   supportedRefresh: number[];
@@ -27,6 +29,7 @@ export interface ShellSettingsHost {
   applyState: (state: ShellSettingsState) => void;
   runJs: (script: string) => Promise<string>;
   notify: (message: string, duration: number) => void;
+  applyControlMode: (mode: string) => void;
   refreshWeb: () => void;
 }
 
@@ -42,6 +45,7 @@ export class ShellSettingsController {
 
   private shellSettingsOpen: boolean = false;
   private isFillScreen: boolean = false;
+  private controlMode: string = CONTROL_MODE_TOUCH;
   private expectedRefresh: string = DEFAULT_EXPECTED_REFRESH;
   private currentRefresh: number = 0;
   private supportedRefresh: number[] = [];
@@ -61,6 +65,7 @@ export class ShellSettingsController {
     return {
       shellSettingsOpen: this.shellSettingsOpen,
       isFillScreen: this.isFillScreen,
+      controlMode: this.controlMode,
       expectedRefresh: this.expectedRefresh,
       currentRefresh: this.currentRefresh,
       supportedRefresh: this.supportedRefresh.slice(),
@@ -91,9 +96,18 @@ export class ShellSettingsController {
   async restorePreferences(): Promise<void> {
     const fill: boolean = await this.shellPrefs.loadFillScreen();
     const expected: string = await this.shellPrefs.loadExpectedRefresh();
+    const mode: string = await this.shellPrefs.loadControlMode();
     this.isFillScreen = fill;
     this.expectedRefresh = expected;
+    this.controlMode = normalizeControlMode(mode);
+    this.host.applyControlMode(this.controlMode);
+    console.info(`[shell] 操控方式: ${controlModeLabel(this.controlMode)}`);
     this.emit();
+  }
+
+  /** 当前生效的操控方式；启动闸门打开前由 StartupCoordinator 同步给负载路由。 */
+  getControlMode(): string {
+    return this.controlMode;
   }
 
   /** 读取当前/可用屏幕刷新率（只读，仅用于面板显示）。 */
@@ -194,6 +208,29 @@ export class ShellSettingsController {
 
   private async persistExpectedRefresh(): Promise<void> {
     await this.shellPrefs.saveExpectedRefresh(this.expectedRefresh);
+  }
+
+  /**
+   * 切换操控方式：立即持久化、切换脚本变体、关闭设置面板并重启当前游戏负载。
+   * 选择当前已生效的模式不做任何操作，避免无谓重载。
+   */
+  async setControlMode(value: string): Promise<void> {
+    const mode: string = normalizeControlMode(value);
+    if (mode === this.controlMode) {
+      return;
+    }
+    this.controlMode = mode;
+    console.info(`[shell] 切换操控方式: ${controlModeLabel(mode)}，即将重启负载`);
+    this.host.applyControlMode(mode);
+    // 先落盘再重载，避免重载过程中立即杀进程丢掉新选择。
+    await this.persistControlMode(mode);
+    this.closeShellSettings();
+    this.host.notify(`操控方式：${controlModeLabel(mode)}，正在重启游戏负载…`, 3500);
+    this.host.refreshWeb();
+  }
+
+  private async persistControlMode(value: string): Promise<void> {
+    await this.shellPrefs.saveControlMode(value);
   }
 
   /** 读取「帧率上限」与「实验帧率调度」状态（打开面板时、点「↻」时调用）。 */

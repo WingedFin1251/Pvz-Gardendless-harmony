@@ -14,6 +14,8 @@ import {
   SETTINGS_ANIM_ENTER_TRANSLATE_Y, SETTINGS_ANIM_EXIT_TRANSLATE_Y
 } from './SettingsStyle';
 import { parseVp } from '../../common/AspectRatio';
+import { controlModeLabel } from '../../common/ControlMode';
+import { SettingsControlSection } from './SettingsControlSection';
 import { SettingsScreenSection } from './SettingsScreenSection';
 import { SettingsRefreshSection } from './SettingsRefreshSection';
 import { SettingsEngineSection } from './SettingsEngineSection';
@@ -35,12 +37,13 @@ import { AppStorageItem, formatStorageBytes } from '../../services/files/AppStor
  *   - 底部只有一个亮绿主 CTA「完成并返回」；其余按钮为描边次按钮或蓝色轻量操作。
  * 设计约定：**本组件只负责画和转发点击**，不持有任何业务状态、不做读写。
  * 所有显示值由父组件通过 @Prop 传入；所有动作通过回调交回父组件执行。
- * 七个分区已分别拆到 SettingsScreen/Refresh/Engine/Backup/Directory/Storage/AboutSection，本组件只保留框架、导航与分区切换。
+ * 八个分区已分别拆到 SettingsScreen/Control/Refresh/Engine/Backup/Directory/Storage/AboutSection，本组件只保留框架、导航与分区切换。
  */
 @Component
 export struct SettingsPanel {
   // —— 显示值（父组件传入） ——
   @Prop isFillScreen: boolean = true;
+  @Prop controlMode: string = 'touch';
   @Prop currentRefresh: number = 0;
   @Prop expectedRefresh: string = '120';
   @Prop expectedLabel: string = '120 Hz';
@@ -74,6 +77,7 @@ export struct SettingsPanel {
   // —— 动作（父组件实现） ——
   onClose: () => void = () => { };
   onToggleFill: () => void = () => { };
+  onPickControlMode: (value: string) => void = (value: string) => { };
   onPickRefresh: (value: string) => void = () => { };
   onRefreshEngine: () => void = () => { };
   onForceUnlimited: () => void = () => { };
@@ -252,21 +256,24 @@ export struct SettingsPanel {
       return this.isFillScreen ? '铺满' : '留边';
     }
     if (index === 1) {
-      return this.expectedLabel;
+      return controlModeLabel(this.controlMode);
     }
     if (index === 2) {
-      return this.frameSchedulerOn ? '调度开启' : this.engineFrameRate;
+      return this.expectedLabel;
     }
     if (index === 3) {
-      return this.backupBusy ? '处理中' : '';
+      return this.frameSchedulerOn ? '调度开启' : this.engineFrameRate;
     }
     if (index === 4) {
+      return this.backupBusy ? '处理中' : '';
+    }
+    if (index === 5) {
       if (this.directoryError.length > 0) {
         return '读取失败';
       }
       return `${this.directoryEntries.length} 项`;
     }
-    if (index === 5) {
+    if (index === 6) {
       return formatStorageBytes(this.storageTotalBytes);
     }
     return this.aboutVersionName.length > 0 ? `v${this.aboutVersionName}` : '';
@@ -277,18 +284,21 @@ export struct SettingsPanel {
       return '画面';
     }
     if (this.section === 1) {
-      return '期望刷新率';
+      return '操控';
     }
     if (this.section === 2) {
-      return '引擎帧率';
+      return '期望刷新率';
     }
     if (this.section === 3) {
-      return '数据备份';
+      return '引擎帧率';
     }
     if (this.section === 4) {
-      return '应用目录';
+      return '数据备份';
     }
     if (this.section === 5) {
+      return '应用目录';
+    }
+    if (this.section === 6) {
       return '存储管理';
     }
     return '关于';
@@ -299,18 +309,21 @@ export struct SettingsPanel {
       return '选择游戏画面的铺满或留边方式。';
     }
     if (this.section === 1) {
-      return '向系统声明期望刷新率；是否生效以当前屏幕与系统策略为准。';
+      return '选择触摸或鼠标为主的游戏交互方式；切换后立即重启当前游戏负载。';
     }
     if (this.section === 2) {
-      return 'GP-Next 的帧率上限、实验调度与实测帧数。';
+      return '向系统声明期望刷新率；是否生效以当前屏幕与系统策略为准。';
     }
     if (this.section === 3) {
-      return '导出或导入全部存档与模组数据。';
+      return 'GP-Next 的帧率上限、实验调度与实测帧数。';
     }
     if (this.section === 4) {
-      return '查看应用内 gp-next 数据目录的文件与文件夹；当前仅支持查看。';
+      return '导出或导入全部存档与模组数据。';
     }
     if (this.section === 5) {
+      return '查看应用内 gp-next 数据目录的文件与文件夹；当前仅支持查看。';
+    }
+    if (this.section === 6) {
       return '查看各部分占用的存储容量，并可清理导入缓存、导出缓存与运行日志。';
     }
     return '查看应用版本、运行环境与开源图标许可说明。';
@@ -431,12 +444,13 @@ export struct SettingsPanel {
     Scroll(this.navScroller) {
       Column({ space: this.navRowGap() }) {
         this.navRow(0, '画面', $r('app.media.ic_display'))
-        this.navRow(1, '期望刷新率', $r('app.media.ic_refresh'))
-        this.navRow(2, '引擎帧率', $r('app.media.ic_engine'))
-        this.navRow(3, '数据备份', $r('app.media.ic_backup'))
-        this.navRow(4, '应用目录', $r('app.media.ic_folder'))
-        this.navRow(5, '存储管理', $r('app.media.ic_storage'))
-        this.navRow(6, '关于', $r('app.media.ic_about'))
+        this.navRow(1, '操控', $r('app.media.ic_tune'))
+        this.navRow(2, '期望刷新率', $r('app.media.ic_refresh'))
+        this.navRow(3, '引擎帧率', $r('app.media.ic_engine'))
+        this.navRow(4, '数据备份', $r('app.media.ic_backup'))
+        this.navRow(5, '应用目录', $r('app.media.ic_folder'))
+        this.navRow(6, '存储管理', $r('app.media.ic_storage'))
+        this.navRow(7, '关于', $r('app.media.ic_about'))
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -489,6 +503,13 @@ export struct SettingsPanel {
           onToggleFill: () => { this.onToggleFill(); }
         })
       } else if (this.section === 1) {
+        SettingsControlSection({
+          controlMode: this.controlMode,
+          isCompact: this.isCompact(),
+          wideLayout: this.useWideOptions(),
+          onPickControlMode: (value: string) => { this.onPickControlMode(value); }
+        })
+      } else if (this.section === 2) {
         SettingsRefreshSection({
           currentRefresh: this.currentRefresh,
           expectedRefresh: this.expectedRefresh,
@@ -500,7 +521,7 @@ export struct SettingsPanel {
           isCompact: this.isCompact(),
           onPickRefresh: (value: string) => { this.onPickRefresh(value); }
         })
-      } else if (this.section === 2) {
+      } else if (this.section === 3) {
         SettingsEngineSection({
           engineFrameRate: this.engineFrameRate,
           engineFpsMeasured: this.engineFpsMeasured,
@@ -512,7 +533,7 @@ export struct SettingsPanel {
           onOpenGpNext: () => { this.onOpenGpNext(); },
           onDisableScheduler: () => { this.onDisableScheduler(); }
         })
-      } else if (this.section === 3) {
+      } else if (this.section === 4) {
         SettingsBackupSection({
           backupHint: this.backupHint,
           backupBusy: this.backupBusy,
@@ -520,7 +541,7 @@ export struct SettingsPanel {
           onExportStorage: () => { this.onExportStorage(); },
           onImportStorage: () => { this.onImportStorage(); }
         })
-      } else if (this.section === 4) {
+      } else if (this.section === 5) {
         SettingsDirectorySection({
           relativePath: this.directoryPath,
           entries: this.directoryEntries,
@@ -532,7 +553,7 @@ export struct SettingsPanel {
           onGoUp: () => { this.onDirectoryUp(); },
           onRefresh: () => { this.onDirectoryRefresh(); }
         })
-      } else if (this.section === 5) {
+      } else if (this.section === 6) {
         SettingsStorageSection({
           totalBytes: this.storageTotalBytes,
           items: this.storageItems,

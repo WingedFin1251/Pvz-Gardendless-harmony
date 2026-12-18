@@ -11,6 +11,7 @@ import { BusinessError } from '@kit.BasicServicesKit'; // 确保已导入
 
 import { GpNextBridge } from '../services/gpnext/GpNextBridge';
 import { GPNEXT_SHIM } from '../common/GpNextShim';
+import { CONTROL_MODE_TOUCH } from '../common/ControlMode';
 import { SettingsPanel } from '../components/settings/SettingsPanel';
 import { StatusToast } from '../components/StatusToast';
 import { GpFloatingButton } from '../components/GpFloatingButton';
@@ -120,6 +121,8 @@ struct CocosJSApp {
 
   // true：Web 铺满整屏；false：约束在 3:2 ~ 17:9，超出部分留黑边
   @State isFillScreen: boolean = false;
+  // 当前生效的操控方式：touch（触摸为主）/ mouse（鼠标为主），面板切换会立即重启负载
+  @State controlMode: string = CONTROL_MODE_TOUCH;
 
   private readonly preferenceStore: PreferenceStore = new PreferenceStore();   // Preferences 落盘（put 立即 + flush 去抖）
   // 以下设置/刷新率/引擎字段是 ShellSettingsController 状态的 UI 镜像，由控制器统一写入。
@@ -171,6 +174,7 @@ struct CocosJSApp {
           this.settingsOverlayMounted = true;
         }
         this.isFillScreen = state.isFillScreen;
+        this.controlMode = state.controlMode;
         this.expectedRefresh = state.expectedRefresh;
         this.currentRefresh = state.currentRefresh;
         this.supportedRefresh = state.supportedRefresh;
@@ -519,6 +523,7 @@ struct CocosJSApp {
         visible: this.shellSettingsOpen,
         onExited: () => { this.settingsOverlayMounted = false; },
         isFillScreen: this.isFillScreen,
+        controlMode: this.controlMode,
         currentRefresh: this.currentRefresh,
         expectedRefresh: this.expectedRefresh,
         expectedLabel: this.expectedRefreshLabel(),
@@ -550,6 +555,7 @@ struct CocosJSApp {
         aboutLucideLicenseText: this.aboutLucideLicenseText,
         onClose: () => { this.settingsController?.closeShellSettings(); },
         onToggleFill: () => { this.settingsController?.toggleFillScreen(); },
+        onPickControlMode: (value: string) => { this.settingsController?.setControlMode(value); },
         onPickRefresh: (value: string) => { this.settingsController?.setExpectedRefresh(value); },
         onRefreshEngine: () => {
           this.settingsController?.readEngineFrameRate();

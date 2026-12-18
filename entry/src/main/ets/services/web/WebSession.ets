@@ -4,6 +4,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { DownloadSaver } from '../files/DownloadSaver';
 import { GpNextBridge } from '../gpnext/GpNextBridge';
 import { PayloadServer } from './PayloadServer';
+import { CONTROL_MODE_TOUCH, normalizeControlMode } from '../../common/ControlMode';
 
 /**
  * 页面提供给 WebSession 的宿主能力：系统外链、下载保存、状态提示与 rawfile 读取。
@@ -50,6 +51,8 @@ export class WebSession {
   private readonly controller: webview.WebviewController = new webview.WebviewController();
   private readonly downloadSaver: DownloadSaver = new DownloadSaver();
   private readonly hooks: WebSessionHooks;
+  /** 当前负载脚本模式；必须在首次页面加载 / PayloadServer 路由前设好。 */
+  private controlMode: string = CONTROL_MODE_TOUCH;
 
   constructor(hooks: WebSessionHooks) {
     this.hooks = hooks;
@@ -58,6 +61,16 @@ export class WebSession {
   /** 交给 GameWebView 挂载；controller 的生命周期与访问统一留在本类。 */
   getController(): webview.WebviewController {
     return this.controller;
+  }
+
+  /** 更新操控模式；设置面板切换时先改这里，再 refresh() 让新负载请求走对应脚本。 */
+  setControlMode(mode: string): void {
+    this.controlMode = normalizeControlMode(mode);
+  }
+
+  /** 当前生效的操控模式（启动恢复 / 切换时同步给负载路由）。 */
+  getControlMode(): string {
+    return this.controlMode;
   }
 
   /** Web 调试开关（DevTools）；官方建议在 aboutToAppear 阶段调用。 */
@@ -168,7 +181,7 @@ export class WebSession {
   /** 负载请求交给 PayloadServer：前缀规则、路径校验、MIME 都在那里。 */
   servePayload(url: string): WebResourceResponse | null {
     try {
-      return PayloadServer.serve(url, this.hooks.loadRawFile);
+      return PayloadServer.serve(url, this.hooks.loadRawFile, this.controlMode);
     } catch (err) {
       const serveError = err as BusinessError;
       console.error(`负载请求处理失败，按原方式加载: code=${serveError.code}, message=${serveError.message}`);

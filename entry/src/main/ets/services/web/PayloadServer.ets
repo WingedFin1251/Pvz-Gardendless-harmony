@@ -16,8 +16,14 @@
  * 说明：读取 rawfile 的函数由页面传入（`$rawfile` 是 UI 全局），数据来源保持不变。
  */
 
+import { CONTROL_MODE_TOUCH, normalizeControlMode } from '../../common/ControlMode';
+
 /** 游戏负载（Cocos 构建产物，含它**自带的** index.html）统一放在 rawfile/<PAYLOAD_DIR> 下 */
 export const PAYLOAD_DIR: string = 'game/';
+
+/** 桌面原版与触摸最小改造版的主逻辑脚本（后者仅作为变体存放，不直接引用） */
+const DESKTOP_MAIN_SCRIPT: string = PAYLOAD_DIR + 'assets/main/index.js';
+const TOUCH_MAIN_SCRIPT: string = PAYLOAD_DIR + 'assets/main/index.touch.js';
 
 /** 留在 rawfile 根、由壳层自己提供的文件：不补负载前缀 */
 const SHELL_ROOT_FILES: string[] = ['touchPatch.js', 'storageBridge.js', 'perfHooks.js'];
@@ -67,9 +73,11 @@ export class PayloadServer {
    * 处理一次请求。
    * @param url 请求 URL（非 cocos.local 的一律返回 null）
    * @param readRawfile 读取 rawfile 的函数（页面传 `$rawfile`，保持数据来源不变）
+   * @param controlMode 当前操控模式；触摸模式把 /assets/main/index.js 路由到最小改造版
    */
   static serve(url: string,
-    readRawfile: (path: string) => Resource): WebResourceResponse | null {
+    readRawfile: (path: string) => Resource,
+    controlMode: string = CONTROL_MODE_TOUCH): WebResourceResponse | null {
     if (!url.startsWith('https://cocos.local/')) {
       return null;
     }
@@ -104,12 +112,25 @@ export class PayloadServer {
     // 直接 `$rawfile`（Resource）交给内核：内核自己读文件，内容不进 ArkTS 堆。
     // 历史：此处曾有一条"同步整文件读 + 回填 LRU 缓存"的路径，实测为负优化已移除
     // （命中率 0–1%，却多占约 140MB native 堆；启动耗时无差异），见 docs/perf/RESOURCE_CACHE_AB.md。
+    const servedPath: string = PayloadServer.resolveServedPath(rawFilePath, controlMode);
     try {
-      return PayloadServer.buildResponse(readRawfile(rawFilePath), mimeOf(rawFilePath), rawFilePath);
+      return PayloadServer.buildResponse(readRawfile(servedPath), mimeOf(servedPath), servedPath);
     } catch (error) {
-      console.error(`拦截器读取文件失败: ${rawFilePath}`, error);
+      console.error(`拦截器读取文件失败: ${servedPath}`, error);
       return null;
     }
+  }
+
+  /**
+   * 将游戏请求的主脚本路由到当前模式对应的 rawfile。
+   * 返回的 servedPath 同时作为 CodeCache 种子：两种模式共用同一请求 URL，但缓存必须分开。
+   */
+  private static resolveServedPath(rawFilePath: string, controlMode: string): string {
+    if (normalizeControlMode(controlMode) === CONTROL_MODE_TOUCH &&
+      rawFilePath === DESKTOP_MAIN_SCRIPT) {
+      return TOUCH_MAIN_SCRIPT;
+    }
+    return rawFilePath;
   }
 
   /**

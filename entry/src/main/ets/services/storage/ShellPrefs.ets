@@ -1,12 +1,15 @@
 import { preferences } from '@kit.ArkData';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import {
+  CONTROL_MODE_MOUSE, CONTROL_MODE_TOUCH, normalizeControlMode
+} from '../../common/ControlMode';
 
 /**
  * 壳层**自己**的偏好读写。
  *
  * ⚠️ 与 `services/storage/PreferenceStore.ets` 分工不同，别混：
  *   · **本文件**：壳层自己的键 —— `webview_fullscreen`（铺满/留边）、`expected_refresh`（期望刷新率）、
- *     `settings_hint_seen`（首次提示只弹一次）。键名与默认值都定义在这里，页面只调用方法。
+ *     `control_mode`（触摸为主 / 鼠标为主）、`settings_hint_seen`（首次提示只弹一次）。键名与默认值都定义在这里，页面只调用方法。
  *   · `services/storage/PreferenceStore.ets`：**网页侧**白名单键（`PvZ2_PlayerProperties` / `PvZ2_Settings`）
  *     的上报落盘与 `flush()` 去抖。
  * 两者共用同一个 Preferences store（`game_save`），但键名各自独立、互不影响。
@@ -18,10 +21,24 @@ import { BusinessError } from '@kit.BasicServicesKit';
 export const PREF_WEB_FULLSCREEN: string = 'webview_fullscreen';
 /** 期望刷新率偏好的键名（`off` / `60` / `120` / `max`） */
 export const PREF_EXPECTED_REFRESH: string = 'expected_refresh';
+/** 操控方式偏好的键名（`touch` / `mouse`） */
+export const PREF_CONTROL_MODE: string = 'control_mode';
 /** 首次启动提示（长按 GP 按钮打开设置）的键名 */
 export const PREF_SETTINGS_HINT_SEEN: string = 'settings_hint_seen';
 /** 期望刷新率的首次启动默认值（面板可改，改完即持久化） */
 export const DEFAULT_EXPECTED_REFRESH: string = '120';
+
+/**
+ * 首次启动且没有存储值时：手机/平板默认触摸为主，2in1 默认鼠标为主。
+ * 设备类型读不到时退回触摸为主，保持现有手机/平板行为。
+ */
+export function defaultControlMode(): string {
+  try {
+    return deviceInfo.deviceType === '2in1' ? CONTROL_MODE_MOUSE : CONTROL_MODE_TOUCH;
+  } catch (err) {
+    return CONTROL_MODE_TOUCH;
+  }
+}
 
 export class ShellPrefs {
   private prefs: preferences.Preferences | undefined = undefined;
@@ -74,6 +91,28 @@ export class ShellPrefs {
   /** 写期望刷新率 */
   async saveExpectedRefresh(value: string): Promise<void> {
     await this.put(PREF_EXPECTED_REFRESH, value, '期望刷新率');
+  }
+
+  /** 读操控方式；没存过时按设备类型给默认值，非法值归一化为触摸为主。 */
+  async loadControlMode(): Promise<string> {
+    const fallback: string = defaultControlMode();
+    const store = this.prefs;
+    if (!store) {
+      return fallback;
+    }
+    try {
+      const value = await store.get(PREF_CONTROL_MODE, fallback) as string;
+      return normalizeControlMode(value);
+    } catch (err) {
+      const error = err as BusinessError;
+      console.error(`读取操控方式失败: code=${error.code}, message=${error.message}`);
+      return fallback;
+    }
+  }
+
+  /** 写操控方式：切换时立即落盘，供下次启动与再次重载负载时固定选择。 */
+  async saveControlMode(value: string): Promise<void> {
+    await this.put(PREF_CONTROL_MODE, normalizeControlMode(value), '操控方式');
   }
 
   /** 读"首次提示是否已弹过" */

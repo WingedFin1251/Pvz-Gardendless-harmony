@@ -27,7 +27,7 @@ function makeTarget(name, id, classes) {
     dispatched: [],
     dispatchEvent(ev) {
       el.dispatched.push(ev.type);
-      rec.events.push({ type: ev.type, to: name, button: ev.button });
+      rec.events.push({ type: ev.type, to: name, button: ev.button, buttons: ev.buttons, at: rec && rec.now ? rec.now() : 0 });
       return true;
     },
   };
@@ -42,6 +42,7 @@ function loadMachine() {
   const timers = [];
   let now = 0;
   let seq = 1;
+  let frameMs = 16;
 
   const styleTags = [];
   const nativeCalls = [];      // ⚠️ 必须在 rec = {...} 之前声明（否则 TDZ：Cannot access before initialization）
@@ -68,7 +69,7 @@ function loadMachine() {
   f1hint.parentElement = body;
   recovery.parentElement = body;
 
-  rec = { events, canvas, outside, panel, f1hint, recovery, body, doc, styleTags, nativeCalls, ls: null };
+  rec = { events, canvas, outside, panel, f1hint, recovery, body, doc, styleTags, nativeCalls, ls: null, now: () => now };
 
   const nativeStorage = {
     saveToNative: (k, v) => { nativeCalls.push({ k, v }); return Promise.resolve(); },
@@ -88,10 +89,12 @@ function loadMachine() {
     window: win,
     localStorage: { _m: new Map(), getItem(k) { return this._m.has(k) ? this._m.get(k) : null; }, setItem(k, v) { this._m.set(k, String(v)); }, removeItem(k) { this._m.delete(k); } },
     console: { log: () => {}, info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+    // 触摸层用 performance.now() 做实际时间下限；与假时钟 tick() 共用同一时间轴。
+    performance: { now: () => now },
     setTimeout(fn, ms) { const id = seq++; timers.push({ id, at: now + (ms || 0), fn }); return id; },
     clearTimeout(id) { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
     // 假 rAF：挂在假时钟上（16ms），这样 tick() 能驱动它
-    requestAnimationFrame(fn) { const id = seq++; timers.push({ id, at: now + 16, fn }); return id; },
+    requestAnimationFrame(fn) { const id = seq++; timers.push({ id, at: now + frameMs, fn }); return id; },
     cancelAnimationFrame(id) { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
     setInterval() { return 0; },
     clearInterval() {},
@@ -144,6 +147,8 @@ function loadMachine() {
 
   return {
     tick, fire, fireWindow, events, canvas, outside, panel, f1hint, recovery, styleTags,
+    setFrameMs(ms) { frameMs = ms; },
+    now: () => now,
     ls: rec.ls,
     doc,
     fireDoc: (type) => { for (const fn of (doc._handlers[type] || [])) fn({ type }); },
@@ -477,6 +482,103 @@ test('⑧ window blur 时必须释放按下态（补 mouseup）', () => {
   m.fireWindow('blur');
   m.tick(50);
   assert.ok(typesOf(m.events).includes('mouseup'), 'blur 后必须补 mouseup');
+});
+
+// ---------- 契约 22~27：游戏按帧冷却下的合成按钮节流（2026-12-18）----------
+test('㉒ 快速轻点：down 后必须等满 3 个 rAF 且至少 40ms 才发 up', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 30, 30)] });
+  m.tick(5);                        // 早于 16ms 初始按下延迟
+  m.fire('touchend', { target: m.canvas, points: [] });
+  const downs = () => m.events.filter((e) => e.type === 'mousedown' && e.button === 0);
+  const ups = () => m.events.filter((e) => e.type === 'mouseup' && e.button === 0);
+  assert.equal(downs().length, 1, '应在松手时补发 down');
+  assert.equal(ups().length, 0, '松手瞬间不得立即发 up');
+  m.tick(15);                       // t=20，首个 rAF(21) 尚未到
+  assert.equal(ups().length, 0, '未满 3 帧不得发 up');
+  m.tick(16);                       // t=36，第 1 帧 21
+  assert.equal(ups().length, 0, '第 1 帧后不得发 up');
+  m.tick(16);                       // t=52，第 2 帧 37
+  assert.equal(ups().length, 0, '第 2 帧后不得发 up');
+  m.tick(2);                        // t=54，第 3 帧 53
+  assert.equal(ups().length, 1, '第 3 帧且 >=40ms 后应发 up');
+  assert.ok(ups()[0].at - downs()[0].at >= 48, 'down/up 间隔应至少 3 个 16ms rAF（实际 ' + (ups()[0].at - downs()[0].at) + 'ms）');
+});
+
+test('㉓ 低帧率：rAF 间隔拉长到 80ms 时，up 自动延后到 3 帧后', () => {
+  const m = loadMachine();
+  m.setFrameMs(80);
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 30, 30)] });
+  m.tick(20);                       // down 在 16ms 发出，t=20
+  const downs = () => m.events.filter((e) => e.type === 'mousedown' && e.button === 0);
+  const ups = () => m.events.filter((e) => e.type === 'mouseup' && e.button === 0);
+  assert.equal(downs().length, 1, '20ms 时应已有一次 down');
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.tick(100);                      // t=120，第 1 个 rAF 在 96
+  assert.equal(ups().length, 0, '低帧率第 1 帧后不得发 up');
+  m.tick(90);                       // t=210，第 2 个 rAF 在 176
+  assert.equal(ups().length, 0, '低帧率第 2 帧后不得发 up');
+  m.tick(60);                       // t=270，第 3 个 rAF 在 256
+  assert.equal(ups().length, 1, '第 3 个慢帧后应发 up');
+  assert.ok(ups()[0].at - downs()[0].at >= 240, '80ms 帧下应按 3 帧延后（实际 ' + (ups()[0].at - downs()[0].at) + 'ms）');
+});
+
+test('㉔ 快速连点：旧 up 未发时新手势排队，up 后重新等闸门且新起点 move 不抢在旧 up 前', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 40, 40)] });
+  m.tick(20);                       // 第 1 次 down 在 16ms 发出，t=20
+  m.fire('touchend', { target: m.canvas, points: [] });       // 第 1 次 up 入队
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 41, 41)] });  // 立刻跳下一跳：新起点 move 应为屏障
+  m.tick(80);                       // t=100：up1@64、屏障 move@64；down2 需等 up1 后的 3 帧(112)
+  let downs = m.events.filter((e) => e.type === 'mousedown' && e.button === 0);
+  const up1 = m.events.find((e) => e.type === 'mouseup' && e.button === 0);
+  assert.equal(downs.length, 1, 't=100 时第 2 枚 down 不应提前发出');
+  assert.ok(up1, '第 1 枚 up 应在 t=64 发出');
+  m.tick(12);                       // t=112：up1 后第 3 帧
+  downs = m.events.filter((e) => e.type === 'mousedown' && e.button === 0);
+  assert.equal(downs.length, 2, 'up1 后等满闸门应发第 2 枚 down');
+  assert.ok(downs[1].at - up1.at >= 48, 'up → 下一枚 down 也需至少 3 个 16ms rAF（实际 ' + (downs[1].at - up1.at) + 'ms）');
+  const barrierMove = m.events.find((e) => e.type === 'mousemove' && e.at >= up1.at && e.at < downs[1].at);
+  assert.ok(barrierMove, '新起点 move 必须排在旧 up 之后、新 down 之前');
+});
+
+test('㉕ 松手时已满足最短窗口：up 同步立即发出，不再额外等 16ms', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 30, 30)] });
+  m.tick(100);                      // down 在 16ms 发出，到 100ms 已过 3 帧 + 40ms
+  m.fire('touchend', { target: m.canvas, points: [] });
+  const up = m.events.find((e) => e.type === 'mouseup' && e.button === 0);
+  assert.ok(up, '满足窗口后松手应已有 up，无需再 tick');
+  assert.equal(up.at, 100, 'up 应在 touchend 当时(100ms)发出（实际 ' + up.at + 'ms）');
+});
+
+test('㉖ 双指滚动发出 wheel 后，紧接单指点击的 down 也要等按钮闸门', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 100, 100), p(2, 140, 100)] });
+  m.tick(10);
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 160), p(2, 140, 160)] });
+  const wheel = m.events.find((e) => e.type === 'wheel');
+  assert.ok(wheel, '双指拖动应发出 wheel');
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 30, 30)] });   // 同刻开始单指点击
+  m.tick(20);                       // t=30，首个 rAF(26) 后 1 帧
+  assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 0).length, 0, 'wheel 后未满闸门不得发 down');
+  m.tick(20);                       // t=50，第 2 帧(42)
+  assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 0).length, 0, 'wheel 后第 2 帧仍不得发 down');
+  m.tick(15);                       // t=65，第 3 帧(58)
+  const down = m.events.find((e) => e.type === 'mousedown' && e.button === 0);
+  assert.ok(down, '第 3 帧且 >=40ms 后应发 down');
+  assert.ok(down.at - wheel.at >= 48, 'wheel → down 间隔应至少 3 个 16ms rAF（实际 ' + (down.at - wheel.at) + 'ms）');
+});
+
+test('㉗ 16ms 内 touchcancel：down 尚未发出则静默取消，不补幽灵点击', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 30, 30)] });
+  m.tick(5);
+  m.fire('touchcancel', { target: m.canvas, points: [] });
+  m.tick(100);
+  assert.equal(m.events.filter((e) => e.type === 'mousedown' || e.type === 'mouseup').length, 0,
+    '取消发生在 down 发出前，不应补出按钮事件（实际: ' + JSON.stringify(m.events) + '）');
 });
 
 

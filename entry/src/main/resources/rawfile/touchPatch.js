@@ -172,6 +172,7 @@ var _gestureTarget = null;
 // 双指轻点 → 右键（三指在手机上常被系统手势抢走，且很难同步按下）
 var _twoFingerTap = null;
 var TWO_TAP_MAX_MOVE = 12;   // 双指中点 2D 位移超过它才算滚动；也是滚动启动死区
+var TWO_FINGER_SCROLL_GAIN = 4;     // 双指纵向 CSS px → 合成 wheel.deltaY 的增益（真机可调）
 var _twoFingerStartX = 0;
 var _twoFingerStartY = 0;
 var _twoFingerScrollActive = false;
@@ -612,7 +613,7 @@ document.addEventListener("touchmove", function(event) {
                 var canvas = getGameCanvas();
                 if (canvas) {
                     canvas.dispatchEvent(new WheelEvent('wheel', {
-                        deltaY: deltaY * -3,
+                        deltaY: deltaY * -TWO_FINGER_SCROLL_GAIN,
                         deltaMode: 0,
                         bubbles: true,
                         screenX: (t1.screenX + t2.screenX) / 2,

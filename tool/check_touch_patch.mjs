@@ -604,11 +604,11 @@ test('㉙ 双指越过死区：首枚 wheel 包含累计位移，滚动后松手
   m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 114), p(2, 140, 114)] });   // 累计 +14，越过 12px 死区
   let wheels = m.events.filter((e) => e.type === 'wheel');
   assert.equal(wheels.length, 1, '越过死区应发首枚 wheel');
-  assert.equal(wheels[0].deltaY, -42, '首枚 wheel 应包含从起点累计的 14px（deltaY = 14 × -3）');
+  assert.equal(wheels[0].deltaY, -56, '首枚 wheel 应包含从起点累计的 14px（deltaY = 14 × -4）');
   m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 108), p(2, 140, 108)] });   // 反向 -6
   wheels = m.events.filter((e) => e.type === 'wheel');
   assert.equal(wheels.length, 2, '激活后反向移动仍应发 wheel');
-  assert.equal(wheels[1].deltaY, 18, '反向 6px 应发 deltaY = -6 × -3 = +18');
+  assert.equal(wheels[1].deltaY, 24, '反向 6px 应发 deltaY = -6 × -4 = +24');
   m.fire('touchend', { target: m.canvas, points: [] });
   m.tick(10);
   assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 2).length, 0, '滚动后松手不得再发右键');

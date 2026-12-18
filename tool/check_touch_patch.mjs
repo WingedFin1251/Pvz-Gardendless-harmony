@@ -27,7 +27,7 @@ function makeTarget(name, id, classes) {
     dispatched: [],
     dispatchEvent(ev) {
       el.dispatched.push(ev.type);
-      rec.events.push({ type: ev.type, to: name, button: ev.button, buttons: ev.buttons, at: rec && rec.now ? rec.now() : 0 });
+      rec.events.push({ type: ev.type, to: name, button: ev.button, buttons: ev.buttons, deltaY: ev.deltaY, at: rec && rec.now ? rec.now() : 0 });
       return true;
     },
   };
@@ -579,6 +579,66 @@ test('㉗ 16ms 内 touchcancel：down 尚未发出则静默取消，不补幽灵
   m.tick(100);
   assert.equal(m.events.filter((e) => e.type === 'mousedown' || e.type === 'mouseup').length, 0,
     '取消发生在 down 发出前，不应补出按钮事件（实际: ' + JSON.stringify(m.events) + '）');
+});
+
+// ---------- 契约 28~31：双指互斥状态机与拖拽连续 move（2026-12-18）----------
+test('㉘ 双指死区内小幅移动：不发 wheel，松手仍只发右键', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 100, 100), p(2, 140, 100)] });
+  m.tick(10);
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 105), p(2, 140, 105)] });   // 中点仅 +5px
+  assert.equal(m.events.filter((e) => e.type === 'wheel').length, 0, '死区内不得发 wheel');
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.tick(20);
+  assert.equal(m.events.filter((e) => e.type === 'wheel').length, 0, '松手后仍不应有 wheel');
+  assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 2).length, 1, '仍应发一次右键 down');
+  assert.equal(m.events.filter((e) => e.type === 'mouseup' && e.button === 2).length, 1, '仍应发一次右键 up');
+});
+
+test('㉙ 双指越过死区：首枚 wheel 包含累计位移，滚动后松手不再发右键', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 100, 100), p(2, 140, 100)] });
+  m.tick(10);
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 106), p(2, 140, 106)] });   // 累计 +6，仍在死区
+  assert.equal(m.events.filter((e) => e.type === 'wheel').length, 0, '累计 6px 不得提前滚动');
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 114), p(2, 140, 114)] });   // 累计 +14，越过 12px 死区
+  let wheels = m.events.filter((e) => e.type === 'wheel');
+  assert.equal(wheels.length, 1, '越过死区应发首枚 wheel');
+  assert.equal(wheels[0].deltaY, -42, '首枚 wheel 应包含从起点累计的 14px（deltaY = 14 × -3）');
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 108), p(2, 140, 108)] });   // 反向 -6
+  wheels = m.events.filter((e) => e.type === 'wheel');
+  assert.equal(wheels.length, 2, '激活后反向移动仍应发 wheel');
+  assert.equal(wheels[1].deltaY, 18, '反向 6px 应发 deltaY = -6 × -3 = +18');
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.tick(10);
+  assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 2).length, 0, '滚动后松手不得再发右键');
+});
+
+test('㉚ 双指横向大位移：越过死区后不发 0 位移 wheel，也不误发右键', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 100, 100), p(2, 140, 100)] });
+  m.tick(10);
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 122, 100), p(2, 162, 100)] });   // 中点横向 +22，纵向不变
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.tick(20);
+  assert.equal(m.events.filter((e) => e.type === 'wheel').length, 0, '纵向无变化不应发 0 位移 wheel');
+  assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 2).length, 0, '横向越过死区后不得误发右键');
+});
+
+test('㉛ 左键发出后的拖拽：小于 3px 的连续移动仍逐帧派发 move', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 30, 30)] });
+  m.tick(20);                       // 左键 down 在 16ms 已发出，进入拖拽
+  const moveCount = () => m.events.filter((e) => e.type === 'mousemove').length;
+  const startMoves = moveCount();
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 31, 30)] });   // 仅 +1px
+  m.tick(16);
+  assert.equal(moveCount(), startMoves + 1, '拖拽中 1px 位移应派发一条 move（旧 3px 阈值会吞掉）');
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 32, 31)] });   // 再 +1px
+  m.tick(16);
+  assert.equal(moveCount(), startMoves + 2, '连续小步拖动应逐帧继续派发 move');
+  m.fire('touchend', { target: m.canvas, points: [] });
+  m.tick(60);
 });
 
 

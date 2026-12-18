@@ -171,7 +171,10 @@ var _gestureTarget = null;
 
 // 双指轻点 → 右键（三指在手机上常被系统手势抢走，且很难同步按下）
 var _twoFingerTap = null;
-var TWO_TAP_MAX_MOVE = 12;   // 双指中点位移超过它就算滚动，不算轻点
+var TWO_TAP_MAX_MOVE = 12;   // 双指中点 2D 位移超过它才算滚动；也是滚动启动死区
+var _twoFingerStartX = 0;
+var _twoFingerStartY = 0;
+var _twoFingerScrollActive = false;
 var _firstTouchAt = 0;       // 第一根手指落下的时间戳（判定“双指是否同时按下”）
 var TWO_TAP_MAX_STAGGER = 160;   // 两指落下间隔超过它就当“先后两次单指”，不判右键
 
@@ -459,6 +462,7 @@ document.addEventListener("touchstart", function(event) {
 
     if (isGestureStart) {
         _firstTouchAt = (typeof Date !== "undefined" && Date.now) ? Date.now() : 0;
+        _twoFingerScrollActive = false;
         // 自愈：上一次按下若没正常抬起，清理残留活动按下态；已完成松手、只是 up 还在队列里的事件不受影响。
         forceCancelActivePress('新的 touchstart 到来时仍有残留按下态');
         if (isGpPanelElement(event.target)) {
@@ -504,6 +508,7 @@ document.addEventListener("touchstart", function(event) {
     // ③ 三指及以上：consume，但不合成任何事件（把三指留给系统，避免"半放行"）
     if (fingerCount >= 3) {
         _twoFingerTap = null;
+        _twoFingerScrollActive = false;
         _lastYScroll = null;
         _pendingMove = null;
         _moveScheduled = false;
@@ -516,12 +521,15 @@ document.addEventListener("touchstart", function(event) {
     var touch2 = event.changedTouches[0];
     if (touch2) { _lastTouch = touch2; }
     var t1 = event.touches[0], t2 = event.touches[1];
-    _lastYScroll = (t1.clientY + t2.clientY) / 2;
+    _twoFingerStartX = (t1.clientX + t2.clientX) / 2;
+    _twoFingerStartY = (t1.clientY + t2.clientY) / 2;
+    _lastYScroll = _twoFingerStartY;
+    _twoFingerScrollActive = false;
     var _now2 = (typeof Date !== "undefined" && Date.now) ? Date.now() : 0;
     var _sameTime = (!_now2 || !_firstTouchAt) ? true : (_now2 - _firstTouchAt <= TWO_TAP_MAX_STAGGER);
     _twoFingerTap = _sameTime ? {
-        x: (t1.clientX + t2.clientX) / 2,
-        y: (t1.clientY + t2.clientY) / 2,
+        x: _twoFingerStartX,
+        y: _twoFingerStartY,
         moved: false
     } : null;
     event.preventDefault();
@@ -569,6 +577,8 @@ document.addEventListener("touchmove", function(event) {
         _pendingMove = null;
         _moveScheduled = false;
         _twoFingerTap = null;
+        _twoFingerScrollActive = false;
+        _lastYScroll = null;
         event.preventDefault();
         event.stopPropagation();
         return;
@@ -581,11 +591,24 @@ document.addEventListener("touchmove", function(event) {
 
     if (event.touches.length === 2) {
         var t1 = event.touches[0], t2 = event.touches[1];
+        var currentX = (t1.clientX + t2.clientX) / 2;
         var currentY = (t1.clientY + t2.clientY) / 2;
 
-        if (_lastYScroll !== null) {
+        // 双指轻点与滚动互斥：死区内只累计、不发 wheel；越过死区后才激活滚动。
+        if (!_twoFingerScrollActive) {
+            var moveX = currentX - _twoFingerStartX;
+            var moveY = currentY - _twoFingerStartY;
+            if (moveX * moveX + moveY * moveY > TWO_TAP_MAX_MOVE * TWO_TAP_MAX_MOVE) {
+                _twoFingerScrollActive = true;
+                if (_twoFingerTap) { _twoFingerTap.moved = true; }
+            }
+        }
+
+        if (_twoFingerScrollActive && _lastYScroll !== null) {
             var deltaY = currentY - _lastYScroll;
-            if (Math.abs(deltaY) > 2) { // 去抖动：微小滚动不创建WheelEvent
+            _lastYScroll = currentY;
+            // 越过死区的首帧 delta 已包含整个待定阶段的累计纵向位移；此后任何非零纵向变化都不丢弃。
+            if (Math.abs(deltaY) > 0.01) {
                 var canvas = getGameCanvas();
                 if (canvas) {
                     canvas.dispatchEvent(new WheelEvent('wheel', {
@@ -603,26 +626,17 @@ document.addEventListener("touchmove", function(event) {
                 }
             }
         }
-        _lastYScroll = currentY;
     }
-
-    // 双指轻点判定：中点位移超过阈值就算滚动（后续发 wheel），不再算右键
-    if (_twoFingerTap && event.touches.length === 2) {
-        var m1 = event.touches[0], m2 = event.touches[1];
-        var mx = (m1.clientX + m2.clientX) / 2;
-        var my = (m1.clientY + m2.clientY) / 2;
-        var ddx = mx - _twoFingerTap.x, ddy = my - _twoFingerTap.y;
-        if (ddx * ddx + ddy * ddy > TWO_TAP_MAX_MOVE * TWO_TAP_MAX_MOVE) {
-            _twoFingerTap.moved = true;
-        }
-    }
-    // MOVE：阈值过滤（少发）＋ 按帧合并（同帧只发最后一个点）
+    // MOVE：按下尚未发出时用 3px 阈值防抖；左键真正发出后进入拖拽，每帧发送最新位置（不丢小位移）。
     var dx = touch.clientX - _lastX;
     var dy = touch.clientY - _lastY;
-    if (event.touches.length === 1 && dx * dx + dy * dy >= MOVE_THRESHOLD * MOVE_THRESHOLD) {
-        _lastX = touch.clientX;
-        _lastY = touch.clientY;
-        scheduleMove(touch);
+    if (event.touches.length === 1) {
+        var dragging = (_activePress !== null && _activePress.downEmitted);
+        if ((dragging && (dx !== 0 || dy !== 0)) || dx * dx + dy * dy >= MOVE_THRESHOLD * MOVE_THRESHOLD) {
+            _lastX = touch.clientX;
+            _lastY = touch.clientY;
+            scheduleMove(touch);
+        }
     }
     event.preventDefault();
     event.stopPropagation();
@@ -660,6 +674,7 @@ document.addEventListener("touchend", function(event) {
             resetButtonGate();
         }
         _twoFingerTap = null;
+        _twoFingerScrollActive = false;
         _lastYScroll = null;
         // 正常单指松手：down 尚未到 16ms 时补发 down；随后 up 按帧感知闸门排队，条件满足立即发。
         finishNormalPress(touch || _lastTouch);
@@ -688,6 +703,7 @@ document.addEventListener("touchcancel", function(event) {
         if (_activePress) { _activePress.upTouch = touch; }
     }
     _twoFingerTap = null;
+    _twoFingerScrollActive = false;
     clearMoveBarrier();
     forceCancelActivePress('touchcancel');   // cancel 说明这次触摸已经作废 ⇒ 立即清理
     _gestureTarget = null;
@@ -699,6 +715,7 @@ document.addEventListener("touchcancel", function(event) {
 // 这三条路径都不会有 touchend/touchcancel，若停在"按下"态就会表现成"点不动"。
 window.addEventListener('blur', function() {
     _twoFingerTap = null;
+    _twoFingerScrollActive = false;
     _lastYScroll = null;
     clearMoveBarrier();
     forceCancelActivePress('window blur');
@@ -707,6 +724,7 @@ window.addEventListener('blur', function() {
 document.addEventListener('visibilitychange', function() {
     if (document.visibilityState === 'hidden') {
         _twoFingerTap = null;
+        _twoFingerScrollActive = false;
         _lastYScroll = null;
         clearMoveBarrier();
         forceCancelActivePress('page hidden');

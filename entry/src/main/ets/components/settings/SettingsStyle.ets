@@ -41,3 +41,12 @@ export const PANEL_NAV_FS_COMPACT: number = 13.5;
 /** 底部唯一的亮绿主操作 */
 export const PANEL_FOOTER_BUTTON_H: number = 42;
 export const PANEL_FOOTER_BUTTON_H_COMPACT: number = 36;
+
+/** 设置面板进出场动效：只做透明度 / 缩放 / 位移，避免触发布局重排。 */
+export const SETTINGS_ANIM_ENTER_PANEL_MS: number = 230;
+export const SETTINGS_ANIM_ENTER_MASK_MS: number = 180;
+export const SETTINGS_ANIM_EXIT_MS: number = 160;
+export const SETTINGS_ANIM_ENTER_SCALE: number = 0.94;
+export const SETTINGS_ANIM_EXIT_SCALE: number = 0.97;
+export const SETTINGS_ANIM_ENTER_TRANSLATE_Y: number = 10;
+export const SETTINGS_ANIM_EXIT_TRANSLATE_Y: number = 6;

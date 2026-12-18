@@ -125,6 +125,8 @@ struct CocosJSApp {
   // 以下设置/刷新率/引擎字段是 ShellSettingsController 状态的 UI 镜像，由控制器统一写入。
   @State expectedRefresh: string = DEFAULT_EXPECTED_REFRESH;
   @State shellSettingsOpen: boolean = false;
+  // 设置面板视觉挂载状态：关闭时保持挂载直到退出动画回调 onExited 再卸载。
+  @State private settingsOverlayMounted: boolean = false;
   @State currentRefresh: number = 0;
   @State supportedRefresh: number[] = [];
   @State engineFrameRate: string = '读取中…';   // GP-Next 的帧率设置值
@@ -165,6 +167,9 @@ struct CocosJSApp {
       applySettingsState: (state: ShellSettingsState): void => {
         const wasOpen: boolean = this.shellSettingsOpen;
         this.shellSettingsOpen = state.shellSettingsOpen;
+        if (state.shellSettingsOpen) {
+          this.settingsOverlayMounted = true;
+        }
         this.isFillScreen = state.isFillScreen;
         this.expectedRefresh = state.expectedRefresh;
         this.currentRefresh = state.currentRefresh;
@@ -394,6 +399,7 @@ struct CocosJSApp {
   /** 页面不可见（切后台 / 跳转）：停止投票，避免空刷帧与额外功耗 */
   onPageHide() {
     this.settingsController?.pause();   // 停止投票、关闭设置面板并清理轮询定时器
+    this.settingsOverlayMounted = false;   // 页面不可见时直接卸载，避免退出动画定时器悬挂
     this.preferenceStore.flushNow();   // 页面不可见：把去抖中的存档立刻落盘
   }
 
@@ -508,8 +514,10 @@ struct CocosJSApp {
   @Builder
   settingsOverlay() {
     // 壳层设置面板（长按 GP 按钮打开）；放在最后 = 图层最上，可拦截触摸
-    if (this.shellSettingsOpen) {
+    if (this.settingsOverlayMounted) {
       SettingsPanel({
+        visible: this.shellSettingsOpen,
+        onExited: () => { this.settingsOverlayMounted = false; },
         isFillScreen: this.isFillScreen,
         currentRefresh: this.currentRefresh,
         expectedRefresh: this.expectedRefresh,

@@ -8,7 +8,10 @@ import {
   PANEL_TITLE_FS_NORMAL, PANEL_TITLE_FS_COMPACT,
   PANEL_SECTION_FS_NORMAL, PANEL_SECTION_FS_COMPACT,
   PANEL_NAV_FS_NORMAL, PANEL_NAV_FS_COMPACT,
-  PANEL_FOOTER_BUTTON_H, PANEL_FOOTER_BUTTON_H_COMPACT, PANEL_SMALL_FS
+  PANEL_FOOTER_BUTTON_H, PANEL_FOOTER_BUTTON_H_COMPACT, PANEL_SMALL_FS,
+  SETTINGS_ANIM_ENTER_PANEL_MS, SETTINGS_ANIM_ENTER_MASK_MS, SETTINGS_ANIM_EXIT_MS,
+  SETTINGS_ANIM_ENTER_SCALE, SETTINGS_ANIM_EXIT_SCALE,
+  SETTINGS_ANIM_ENTER_TRANSLATE_Y, SETTINGS_ANIM_EXIT_TRANSLATE_Y
 } from './SettingsStyle';
 import { parseVp } from '../../common/AspectRatio';
 import { SettingsScreenSection } from './SettingsScreenSection';
@@ -85,13 +88,85 @@ export struct SettingsPanel {
   onStorageConfirmClear: () => void = () => { };
   onStorageCancelClear: () => void = () => { };
   onStorageRefresh: () => void = () => { };
+  /** 显示状态由挂载宿主传入；false 时播放退出动画，动画结束后回调 onExited。 */
+  @Prop @Watch('onVisibleChanged') visible: boolean = true;
+  onExited: () => void = () => { };
 
   // —— 仅本组件使用的视图状态 ——
   @State private availW: number = 1280;
   @State private availH: number = 800;
   @State private section: number = 0;
+  @State private maskOpacity: number = 0;
+  @State private panelOpacity: number = 0;
+  @State private panelScale: number = SETTINGS_ANIM_ENTER_SCALE;
+  @State private panelTranslateY: number = SETTINGS_ANIM_ENTER_TRANSLATE_Y;
+  /** 退出期间用透明拦截层挡住面板按钮/遮罩点击，避免穿透到 WebView。 */
+  @State private closing: boolean = true;
+  private exitTimer?: number;
   private detailScroller: Scroller = new Scroller();
   private navScroller: Scroller = new Scroller();
+
+  aboutToDisappear(): void {
+    this.clearAnimationTimers();
+  }
+
+  private clearAnimationTimers(): void {
+    if (this.exitTimer !== undefined) {
+      clearTimeout(this.exitTimer);
+      this.exitTimer = undefined;
+    }
+  }
+
+  private onVisibleChanged(propName: string, newValue: boolean): void {
+    if (newValue) {
+      this.playEnter();
+    } else {
+      this.playExit();
+    }
+  }
+
+  private playEnter(): void {
+    if (!this.visible) {
+      return;
+    }
+    this.clearAnimationTimers();
+    this.closing = false;
+    this.getUIContext().animateTo({
+      duration: SETTINGS_ANIM_ENTER_PANEL_MS,
+      curve: Curve.EaseOut
+    }, () => {
+      this.panelOpacity = 1;
+      this.panelScale = 1;
+      this.panelTranslateY = 0;
+    });
+    this.getUIContext().animateTo({
+      duration: SETTINGS_ANIM_ENTER_MASK_MS,
+      curve: Curve.EaseOut
+    }, () => {
+      this.maskOpacity = 1;
+    });
+  }
+
+  private playExit(): void {
+    this.clearAnimationTimers();
+    this.closing = true;
+    this.getUIContext().animateTo({
+      duration: SETTINGS_ANIM_EXIT_MS,
+      curve: Curve.EaseIn
+    }, () => {
+      this.maskOpacity = 0;
+      this.panelOpacity = 0;
+      this.panelScale = SETTINGS_ANIM_EXIT_SCALE;
+      this.panelTranslateY = SETTINGS_ANIM_EXIT_TRANSLATE_Y;
+    });
+    // 动画结束后才让宿主卸载；若中途重新打开会在 playEnter 里清掉该定时器。
+    this.exitTimer = setTimeout(() => {
+      this.exitTimer = undefined;
+      if (!this.visible) {
+        this.onExited();
+      }
+    }, SETTINGS_ANIM_EXIT_MS + 20);
+  }
 
   // ==================== 尺寸与响应 ====================
 
@@ -561,6 +636,18 @@ export struct SettingsPanel {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
+      // 遮罩层单独渐隐，避免整屏缩放导致四周露出游戏画面。
+      Stack()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.panel_mask'))
+        .opacity(this.maskOpacity)
+        .onClick(() => {
+          if (!this.closing) {
+            this.onClose();
+          }
+        })
+
       Stack() {
         Column() {
           this.headerBar()
@@ -612,11 +699,27 @@ export struct SettingsPanel {
       .clip(true)
       .shadow({ radius: 46, color: $r('app.color.panel_shadow'), offsetX: 0, offsetY: 18 })
       .onClick(() => { })
+      .opacity(this.panelOpacity)
+      .scale({ x: this.panelScale, y: this.panelScale, centerX: '50%', centerY: '50%' })
+      .translate({ x: 0, y: this.panelTranslateY })
+
+      if (this.closing) {
+        // 退出期间保持全屏拦截，既不让点击穿透到 WebView，也不响应关闭按钮。
+        Stack()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(Color.Transparent)
+          .onClick(() => { })
+      }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.panel_mask'))
-    .onClick(() => { this.onClose(); })
+    .onAppear(() => {
+      // 首帧已挂载后再进入；若退出途中重新打开，则由 visible 的 @Watch 触发。
+      if (this.visible) {
+        this.playEnter();
+      }
+    })
     .onAreaChange((_oldArea: Area, newArea: Area) => {
       const w: number = parseVp(newArea.width);
       const h: number = parseVp(newArea.height);

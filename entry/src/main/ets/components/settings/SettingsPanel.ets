@@ -29,7 +29,7 @@ import { AppStorageItem, formatStorageBytes } from '../../services/files/AppStor
 /**
  * 壳层设置面板（长按 GP 按钮打开）—— GP-Next 弹窗风格 · 横屏原生版。
  *
- * 视觉依据：agent/ui-panel-design.md 与 ..\.clean-staging\settings-refs\ref-01..05.jpeg。
+ * 视觉依据：GP-Next 弹窗风格参考截图与本地界面设计原则（本地资料不随仓库分发）。
  *   - 居中深色半透明面板 + 1px 叶绿描边，圆角 14vp；外面只留很轻的遮罩，让游戏画面可见。
  *   - 左上蓝色图标徽章 + 暖黄绿无衬线粗体标题；右上红色圆形关闭。
  *   - 左侧分类列表（暗绿底 + 亮绿描边表示选中），右侧详情卡单独滚动。

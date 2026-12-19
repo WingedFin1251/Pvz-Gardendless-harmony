@@ -27,12 +27,8 @@ keystore.properties
 # 本机 AI 工具配置（含绝对路径），不纳入版本管理
 /.claude/
 
-# 本地 UI 设计原型与参考稿（可交互 HTML 等），不纳入版本管理
-/design/
-
-# 安卓参考实现（第三方工程，GPL-3.0，仅本地参考）。
-# 通配带版本号的目录名，如 gardendless-android-0.14.0/。
-/gardendless-android*/
+# 本地资料仓（参考工程、归档设计稿、性能测试数据等），不纳入版本管理
+/.local/
 
 # 模块级 / 其它 IDE、系统与工具产出（根规则用 / 限定了目录，这里补齐通配）
 **/local.properties
@@ -50,10 +46,6 @@ desktop.ini
 
 # 构建产物归档目录（pvzge[-变体]-<版本>.hap，由 entry/hvigorfile.ts 自动生成）
 /dist/
-
-# 真机性能采集导出（DevEco Profiler / 华为性能分析）：单次数百 MB，
-# 且 dubai.db 含整机遥测（其它应用包名等），不纳入版本管理
-/testing data/
 
 # 证书/密钥类补充（p12/cer/p7b/jks 已在上方覆盖）
 *.pem

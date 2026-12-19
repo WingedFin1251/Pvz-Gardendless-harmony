@@ -66,7 +66,7 @@ export class GpNextExportService {
 
   /** 文件写入完成后：命中登记则交付副本（源文件保留），否则只记录原子写入日志。 */
   afterWrite(target: string, written: number): void {
-    // 命中"另存为"登记 → 复制到用户选定的位置；**源文件保留**（路径必须长期可读，见 agent/persistence.md §8）
+    // 命中"另存为"登记 → 复制到用户选定的位置；**源文件保留**（路径必须长期可读，供后续导出与清理流程复用）
     const exportUri: string | undefined = this.pendingExports.get(target);
     if (exportUri) {
       this.pendingExports.delete(target);

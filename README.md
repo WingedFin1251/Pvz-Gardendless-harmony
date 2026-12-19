@@ -13,6 +13,7 @@ ArkTS 原生壳层 + ArkWeb 承载 Cocos 构建产物，保留原版核心玩法
 |:---|:---|
 | 应用名 | **Gardendless** |
 | 包名 | `com.Gardendless.game` |
+| 仓库状态 | 唯一主开发仓库（`Gardendless` / `Gardendless-lite` 已归档，见 [docs/REPOS.md](docs/REPOS.md)） |
 | 版本 | `0.16.31`（versionCode `1000012`） |
 | 设备类型 | `phone`、`tablet`、`2in1` |
 | SDK | `compatibleSdkVersion` 6.0.0(20) ／ `targetSdkVersion` 6.0.2(22) |
@@ -68,10 +69,11 @@ ArkTS 原生壳层 + ArkWeb 承载 Cocos 构建产物，保留原版核心玩法
 
 ```
 ArkTS 壳层 (entry)
- ├─ EntryAbility        初始化窗口（按 deviceType 分流）、Web 引擎、文件访问
- ├─ Index 页面          Web 组件、请求拦截（负载/存档/游戏资源）、下载、文件选择
- ├─ services            GP-Next 桥、存档与导入导出、负载服务、更新检查
- └─ rawfile             注入脚本（touchPatch/storageBridge/perfHooks）+ game/（负载，不入库）
+ ├─ EntryAbility        初始化窗口（按 deviceType 分流）与 Web 引擎
+ ├─ pages/Index         页面组合根：状态、组件渲染与服务回调接线
+ ├─ components/         薄 Web 适配、加载/提示/弹框、设置面板
+ ├─ services/           Web 会话与负载路由、启动编排、设置/存储/文件、GP-Next 桥
+ └─ rawfile             壳层注入脚本（touchPatch/storageBridge/perfHooks）+ game/（负载，不入库）
         │
         ▼
    ArkWeb 内核  ──►  Cocos 构建产物（原版 index.html + assets + cocos-js + src）
@@ -79,10 +81,12 @@ ArkTS 壳层 (entry)
 
 | 文件 | 内容 |
 |:---|:---|
-| `entry/src/main/ets/pages/Index.ets` | Web 组件与请求拦截；注入脚本拼接；画面比例约束；文件选择与下载 |
+| `entry/src/main/ets/pages/Index.ets` | 页面组合根：组织展示组件与设置面板，连接启动协调器及各类服务 |
 | `entry/src/main/ets/entryability/EntryAbility.ets` | 先 `loadContent` 再配置窗口；手机/平板沉浸式全屏、`2in1` 普通最大化并跳过方向设置 |
-| `entry/src/main/ets/services/GpNextBridge.ets` | GP-Next 面板的原生桥：数据包/模组、本地存储、GitHub 关卡、原生指标 |
-| `entry/src/main/ets/services/PreferenceStore.ets` | 存档持久化（Preferences）、待应用导入数据、键枚举 |
+| `entry/src/main/ets/services/web/WebSession.ets` | 持有 ArkWeb controller：页面 JS、刷新、代理注册、资源拦截、下载委托与 Cookie |
+| `entry/src/main/ets/services/web/PayloadServer.ets` | `cocos.local` 到 rawfile 的负载映射、MIME、CodeCache 与操控模式脚本路由 |
+| `entry/src/main/ets/services/gpnext/GpNextBridge.ets` | GP-Next 原生桥门面：数据包/模组、文件系统、导出与诊断，经 Dispatcher 分发 |
+| `entry/src/main/ets/services/storage/PreferenceStore.ets` | 网页存档自动镜像到 Preferences、待应用导入数据与刷出策略 |
 
 ---
 
@@ -99,22 +103,37 @@ ArkTS 壳层 (entry)
 ## 目录结构
 
 ```
-Pvz-Gardendless-harmony/
+Gardendless-gpnext/
 ├── AppScope/                     # 应用级配置：包名、版本、图标
 ├── entry/
-│   └── src/main/
-│       ├── ets/
-│       │   ├── entryability/
-│       │   ├── pages/            # Index 页面
-│       │   ├── services/         # 桥、存档、负载、更新
-│       │   └── common/           # Shim、常量、工具
-│       ├── module.json5
-│       └── resources/
-│           ├── base/             # 图标、颜色、字符串
-│           └── rawfile/          # 三个注入脚本（纳入 Git）+ game/（负载，不纳入 Git）
-├── docs/                         # 架构、构建、模块、发行说明
-├── tool/                         # 契约测试
-├── build-profile.json5           # SDK 版本与产物（签名由本机配置）
+│   ├── src/main/
+│   │   ├── ets/
+│   │   │   ├── entryability/      # 应用入口
+│   │   │   ├── entrybackupability/ # 备份入口
+│   │   │   ├── pages/             # Index 页面组合根
+│   │   │   ├── common/            # 共享常量、纯计算、GP-Next 注入垫片
+│   │   │   ├── components/        # Web 容器、加载态、提示等界面组件
+│   │   │   │   └── settings/      # 壳层设置面板与各设置分区
+│   │   │   └── services/
+│   │   │       ├── files/         # 文件选择、下载、应用数据浏览
+│   │   │       ├── gpnext/        # GP-Next 桥与领域服务
+│   │   │       ├── performance/   # 刷新率投票与原生性能
+│   │   │       ├── settings/      # 设置控制器与面板动作
+│   │   │       ├── storage/       # 存档、备份与偏好
+│   │   │       └── web/           # WebSession、负载路由与启动编排
+│   │   ├── module.json5
+│   │   └── resources/
+│   │       ├── base/              # 图标、颜色、字符串
+│   │       └── rawfile/           # 壳层注入脚本、许可文件与 game/ 负载
+│   ├── src/ohosTest/              # 设备侧测试
+│   └── src/test/                  # 本地测试模板
+├── docs/                          # 架构、构建、模块、发行说明
+├── tool/                          # 契约测试
+├── .githooks/                     # Git 钩子
+├── .github/                       # CI 配置
+├── .local/                        # 本地资料仓（不纳入 Git）
+├── agent/                         # 本地开发规则与笔记（不纳入 Git）
+├── build-profile.json5            # SDK 版本与产物（签名由本机配置）
 └── oh-package.json5
 ```
 
@@ -146,7 +165,7 @@ export DEVECO_SDK_HOME="<DevEco 安装目录>/sdk"
 ### 契约测试
 
 ```bash
-node tool/check_touch_patch.mjs        # 触摸层（18 条）
+node tool/check_touch_patch.mjs        # 触摸层（29 条）
 node tool/check_storage_bridge.mjs     # 存档镜像（3 条）
 ```
 

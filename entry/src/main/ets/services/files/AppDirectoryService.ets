@@ -1,4 +1,6 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
+import { image } from '@kit.ImageKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 
 /** 应用目录中的一个条目（仅查看所需元数据，不提供删除/修改能力）。 */
@@ -17,7 +19,29 @@ export interface AppDirectoryListing {
   truncated: boolean;
 }
 
+/** 应用内只读文件预览结果；图片预览附带已按上限缩放的 PixelMap。 */
+export interface AppFilePreview {
+  relativePath: string;
+  name: string;
+  kind: string;       // text | image | binary | error
+  size: number;
+  text: string;
+  truncated: boolean;
+  message: string;
+  image: image.PixelMap | null;
+}
+
 const MAX_ENTRIES: number = 200;
+const MAX_TEXT_PREVIEW_BYTES: number = 1024 * 1024;
+const MAX_IMAGE_PREVIEW_BYTES: number = 8 * 1024 * 1024;
+const MAX_IMAGE_PREVIEW_SIDE: number = 1600;
+const TEXT_EXTENSIONS: string[] = [
+  'json', 'json5', 'map', 'txt', 'log', 'md', 'markdown', 'js', 'mjs', 'cjs',
+  'ts', 'tsx', 'jsx', 'html', 'htm', 'css', 'xml', 'csv', 'yaml', 'yml', 'toml',
+  'ini', 'conf', 'cfg', 'svg', 'sh', 'bat', 'ps1', 'py', 'java', 'kt', 'c', 'h',
+  'cpp', 'hpp', 'cs', 'rs', 'go', 'php', 'lua'
+];
+const IMAGE_EXTENSIONS: string[] = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
 
 function errorText(err: Object): string {
   const businessError = err as BusinessError;
@@ -72,6 +96,70 @@ export class AppDirectoryService {
 
   private static emptyListing(path: string, error: string): AppDirectoryListing {
     return { path: path, entries: [], error: error, truncated: false };
+  }
+
+  private static previewError(relativePath: string, message: string): AppFilePreview {
+    const slash: number = relativePath.lastIndexOf('/');
+    const name: string = slash >= 0 ? relativePath.substring(slash + 1) : relativePath;
+    return {
+      relativePath: relativePath,
+      name: name,
+      kind: 'error',
+      size: 0,
+      text: '',
+      truncated: false,
+      message: message,
+      image: null
+    };
+  }
+
+  private fileExtension(name: string): string {
+    const dot: number = name.lastIndexOf('.');
+    if (dot <= 0 || dot >= name.length - 1) {
+      return '';
+    }
+    return name.substring(dot + 1).toLowerCase();
+  }
+
+  private readTextPrefix(fullPath: string, fileSize: number): string {
+    const readLength: number = Math.min(fileSize, MAX_TEXT_PREVIEW_BYTES);
+    if (readLength <= 0) {
+      return '';
+    }
+    const file = fs.openSync(fullPath, fs.OpenMode.READ_ONLY);
+    try {
+      const buffer: ArrayBuffer = new ArrayBuffer(readLength);
+      const readCount: number = fs.readSync(file.fd, buffer);
+      const bytes: Uint8Array = new Uint8Array(buffer, 0, readCount);
+      return util.TextDecoder.create('utf-8').decodeToString(bytes);
+    } finally {
+      fs.closeSync(file);
+    }
+  }
+
+  private async decodeImagePreview(fullPath: string): Promise<image.PixelMap> {
+    const file = fs.openSync(fullPath, fs.OpenMode.READ_ONLY);
+    try {
+      const source = image.createImageSource(file.fd);
+      try {
+        const info: image.ImageInfo = source.getImageInfoSync();
+        const longestSide: number = Math.max(info.size.width, info.size.height, 1);
+        const scale: number = Math.min(1, MAX_IMAGE_PREVIEW_SIDE / longestSide);
+        const desiredWidth: number = Math.max(1, Math.round(info.size.width * scale));
+        const desiredHeight: number = Math.max(1, Math.round(info.size.height * scale));
+        const options: image.DecodingOptions = {
+          desiredSize: {
+            width: desiredWidth,
+            height: desiredHeight
+          }
+        };
+        return source.createPixelMapSync(options);
+      } finally {
+        await source.release();
+      }
+    } finally {
+      fs.closeSync(file);
+    }
   }
 
   /**
@@ -149,5 +237,102 @@ export class AppDirectoryService {
     } catch (err) {
       return AppDirectoryService.emptyListing(rel, `读取目录失败：${errorText(err as Object)}`);
     }
+  }
+
+  /**
+   * 只读读取单个文件的预览信息。
+   * 文本最多读前 1MB；图片按文件大小和最大边长限制后解码；其余文件只返回元信息。
+   * 任何错误都通过 kind='error' 返回，不抛异常。
+   */
+  async readFilePreview(relativePath: string): Promise<AppFilePreview> {
+    const rel: string | null = this.normalizeRelative(relativePath);
+    if (rel === null || rel.length === 0) {
+      return AppDirectoryService.previewError('', '文件路径无效');
+    }
+    const target: string | null = this.resolve(rel);
+    if (target === null) {
+      return AppDirectoryService.previewError(rel, '文件路径超出应用数据目录');
+    }
+    const slash: number = rel.lastIndexOf('/');
+    const name: string = slash >= 0 ? rel.substring(slash + 1) : rel;
+    let fileSize: number = 0;
+    try {
+      if (!fs.accessSync(target)) {
+        return AppDirectoryService.previewError(rel, '文件不存在，可能已被移除');
+      }
+      const stat = fs.lstatSync(target);
+      if (stat.isSymbolicLink()) {
+        return AppDirectoryService.previewError(rel, '不支持预览符号链接');
+      }
+      if (stat.isDirectory()) {
+        return AppDirectoryService.previewError(rel, '目标是文件夹，请先进入文件夹');
+      }
+      if (!stat.isFile()) {
+        return AppDirectoryService.previewError(rel, '仅支持预览普通文件');
+      }
+      fileSize = stat.size;
+    } catch (err) {
+      return AppDirectoryService.previewError(rel, `读取文件信息失败：${errorText(err as Object)}`);
+    }
+
+    const extension: string = this.fileExtension(name);
+    if (IMAGE_EXTENSIONS.indexOf(extension) >= 0) {
+      if (fileSize > MAX_IMAGE_PREVIEW_BYTES) {
+        return {
+          relativePath: rel,
+          name: name,
+          kind: 'binary',
+          size: fileSize,
+          text: '',
+          truncated: false,
+          message: '图片文件较大，暂不预览（应用内预览上限 8 MB）。',
+          image: null
+        };
+      }
+      try {
+        const pixelMap: image.PixelMap = await this.decodeImagePreview(target);
+        return {
+          relativePath: rel,
+          name: name,
+          kind: 'image',
+          size: fileSize,
+          text: '',
+          truncated: false,
+          message: '',
+          image: pixelMap
+        };
+      } catch (err) {
+        return AppDirectoryService.previewError(rel, `图片预览失败：${errorText(err as Object)}`);
+      }
+    }
+
+    if (TEXT_EXTENSIONS.indexOf(extension) >= 0) {
+      try {
+        const text: string = this.readTextPrefix(target, fileSize);
+        return {
+          relativePath: rel,
+          name: name,
+          kind: 'text',
+          size: fileSize,
+          text: text,
+          truncated: fileSize > MAX_TEXT_PREVIEW_BYTES,
+          message: '',
+          image: null
+        };
+      } catch (err) {
+        return AppDirectoryService.previewError(rel, `读取文本失败：${errorText(err as Object)}`);
+      }
+    }
+
+    return {
+      relativePath: rel,
+      name: name,
+      kind: 'binary',
+      size: fileSize,
+      text: '',
+      truncated: false,
+      message: '此文件为二进制或暂不支持预览的格式。',
+      image: null
+    };
   }
 }

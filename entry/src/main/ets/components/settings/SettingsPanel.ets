@@ -23,7 +23,7 @@ import { SettingsBackupSection } from './SettingsBackupSection';
 import { SettingsDirectorySection } from './SettingsDirectorySection';
 import { SettingsStorageSection } from './SettingsStorageSection';
 import { SettingsAboutSection } from './SettingsAboutSection';
-import { AppDirectoryEntry } from '../../services/files/AppDirectoryService';
+import { AppDirectoryEntry, AppFilePreview } from '../../services/files/AppDirectoryService';
 import { AppStorageItem, formatStorageBytes } from '../../services/files/AppStorageService';
 
 /**
@@ -62,6 +62,7 @@ export struct SettingsPanel {
   @Prop directoryError: string = '';
   @Prop directoryCanGoUp: boolean = false;
   @Prop directoryTruncated: boolean = false;
+  @Prop directoryPreview: AppFilePreview | null = null;
   @Prop storageTotalBytes: number = 0;
   @Prop storageItems: AppStorageItem[] = [];
   @Prop storageError: string = '';
@@ -71,8 +72,6 @@ export struct SettingsPanel {
   @Prop aboutVersionCode: number = 0;
   @Prop aboutBundleName: string = '';
   @Prop aboutDataRoot: string = '';
-  @Prop aboutGameLicenseText: string = '';
-  @Prop aboutLucideLicenseText: string = '';
 
   // —— 动作（父组件实现） ——
   onClose: () => void = () => { };
@@ -88,6 +87,8 @@ export struct SettingsPanel {
   onDirectoryOpen: (relativePath: string) => void = (relativePath: string) => { };
   onDirectoryUp: () => void = () => { };
   onDirectoryRefresh: () => void = () => { };
+  onDirectoryOpenFile: (relativePath: string) => void = (relativePath: string) => { };
+  onDirectoryClosePreview: () => void = () => { };
   onStorageRequestClear: (kind: string) => void = (kind: string) => { };
   onStorageConfirmClear: () => void = () => { };
   onStorageCancelClear: () => void = () => { };
@@ -321,12 +322,12 @@ export struct SettingsPanel {
       return '导出或导入全部存档与模组数据。';
     }
     if (this.section === 5) {
-      return '查看应用内 gp-next 数据目录的文件与文件夹；当前仅支持查看。';
+      return '浏览 gp-next 数据目录；文件可在应用内只读预览，不支持编辑。';
     }
     if (this.section === 6) {
       return '查看各部分占用的存储容量，并可清理导入缓存、导出缓存与运行日志。';
     }
-    return '查看应用版本、运行环境与开源图标许可说明。';
+    return '查看游戏项目、应用版本与包名等信息。';
   }
 
   // ==================== 动作转发 ====================
@@ -548,8 +549,11 @@ export struct SettingsPanel {
           errorText: this.directoryError,
           canGoUp: this.directoryCanGoUp,
           truncated: this.directoryTruncated,
+          preview: this.directoryPreview,
           isCompact: this.isCompact(),
           onOpenDirectory: (relativePath: string) => { this.onDirectoryOpen(relativePath); },
+          onOpenFile: (relativePath: string) => { this.onDirectoryOpenFile(relativePath); },
+          onClosePreview: () => { this.onDirectoryClosePreview(); },
           onGoUp: () => { this.onDirectoryUp(); },
           onRefresh: () => { this.onDirectoryRefresh(); }
         })
@@ -572,8 +576,6 @@ export struct SettingsPanel {
           versionCode: this.aboutVersionCode,
           bundleName: this.aboutBundleName,
           dataRoot: this.aboutDataRoot,
-          gameLicenseText: this.aboutGameLicenseText,
-          lucideLicenseText: this.aboutLucideLicenseText,
           isCompact: this.isCompact()
         })
       }

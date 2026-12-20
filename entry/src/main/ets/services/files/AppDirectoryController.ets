@@ -1,4 +1,6 @@
-import { AppDirectoryEntry, AppDirectoryListing, AppDirectoryService } from './AppDirectoryService';
+import {
+  AppDirectoryEntry, AppDirectoryListing, AppDirectoryService, AppFilePreview
+} from './AppDirectoryService';
 
 /** 应用目录查看器的 UI 状态镜像；页面收到完整快照后写入 @State。 */
 export interface AppDirectoryViewState {
@@ -7,11 +9,12 @@ export interface AppDirectoryViewState {
   error: string;
   canGoUp: boolean;
   truncated: boolean;
+  preview: AppFilePreview | null;
 }
 
 /** 空状态（首次打开前）。 */
 export function emptyAppDirectoryView(): AppDirectoryViewState {
-  return { path: '', entries: [], error: '', canGoUp: false, truncated: false };
+  return { path: '', entries: [], error: '', canGoUp: false, truncated: false, preview: null };
 }
 
 /**
@@ -22,6 +25,11 @@ export class AppDirectoryController {
   private readonly service: AppDirectoryService;
   private readonly applyState: (state: AppDirectoryViewState) => void;
   private currentPath: string = '';
+  private currentEntries: AppDirectoryEntry[] = [];
+  private currentError: string = '';
+  private currentTruncated: boolean = false;
+  private currentPreview: AppFilePreview | null = null;
+  private generation: number = 0;
 
   constructor(service: AppDirectoryService, applyState: (state: AppDirectoryViewState) => void) {
     this.service = service;
@@ -37,14 +45,24 @@ export class AppDirectoryController {
   }
 
   private showDirectory(relativePath: string): void {
+    this.generation++;
     const listing: AppDirectoryListing = this.service.listDirectory(relativePath);
     this.currentPath = listing.path;
+    this.currentEntries = listing.entries;
+    this.currentError = listing.error;
+    this.currentTruncated = listing.truncated;
+    this.currentPreview = null;
+    this.emitCurrent();
+  }
+
+  private emitCurrent(): void {
     this.applyState({
-      path: listing.path,
-      entries: listing.entries,
-      error: listing.error,
-      canGoUp: listing.path.length > 0,
-      truncated: listing.truncated
+      path: this.currentPath,
+      entries: this.currentEntries,
+      error: this.currentError,
+      canGoUp: this.currentPath.length > 0,
+      truncated: this.currentTruncated,
+      preview: this.currentPreview
     });
   }
 
@@ -64,5 +82,25 @@ export class AppDirectoryController {
       return;
     }
     this.showDirectory(this.parentPath(this.currentPath));
+  }
+
+  /** 只读打开文件预览；异步完成前若用户已切换目录则丢弃旧结果。 */
+  async openFile(relativePath: string): Promise<void> {
+    const requestGeneration: number = this.generation;
+    const preview: AppFilePreview = await this.service.readFilePreview(relativePath);
+    if (requestGeneration !== this.generation) {
+      return;
+    }
+    this.currentPreview = preview;
+    this.emitCurrent();
+  }
+
+  /** 关闭文件预览，回到当前目录列表。 */
+  closePreview(): void {
+    if (this.currentPreview === null) {
+      return;
+    }
+    this.currentPreview = null;
+    this.emitCurrent();
   }
 }

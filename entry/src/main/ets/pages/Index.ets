@@ -1,6 +1,6 @@
 import { common, Want } from '@kit.AbilityKit';
 import { FilePickerHost } from '../services/files/FilePickerHost';
-import { AppDirectoryEntry, AppDirectoryService } from '../services/files/AppDirectoryService';
+import { AppDirectoryEntry, AppDirectoryService, AppFilePreview } from '../services/files/AppDirectoryService';
 import { AppDirectoryController, AppDirectoryViewState } from '../services/files/AppDirectoryController';
 import { AppStorageItem, AppStorageService } from '../services/files/AppStorageService';
 import { AppStorageController, AppStorageViewState } from '../services/files/AppStorageController';
@@ -84,6 +84,7 @@ struct CocosJSApp {
   @State private directoryError: string = '';
   @State private directoryCanGoUp: boolean = false;
   @State private directoryTruncated: boolean = false;
+  @State private directoryPreview: AppFilePreview | null = null;
   // 存储管理（占用统计与缓存清理）
   private appStorageController?: AppStorageController;
   @State private storageTotalBytes: number = 0;
@@ -91,13 +92,11 @@ struct CocosJSApp {
   @State private storageError: string = '';
   @State private storagePendingKind: string = '';
   @State private storageMessage: string = '';
-  // 关于（应用版本/包名/数据目录/开源许可）
+  // 关于（应用版本/包名/数据目录）
   @State private aboutVersionName: string = 'unknown';
   @State private aboutVersionCode: number = 0;
   @State private aboutBundleName: string = '';
   @State private aboutDataRoot: string = '';
-  @State private aboutGameLicenseText: string = '';
-  @State private aboutLucideLicenseText: string = '';
   private readonly shellPrefs: ShellPrefs = new ShellPrefs();            // 壳层自己的偏好（见 services/storage/ShellPrefs.ets）
   private settingsController?: ShellSettingsController;
   private timeoutId?: number;
@@ -233,6 +232,7 @@ struct CocosJSApp {
         this.directoryError = state.error;
         this.directoryCanGoUp = state.canGoUp;
         this.directoryTruncated = state.truncated;
+        this.directoryPreview = state.preview;
       });
     this.appStorageController = new AppStorageController(
       new AppStorageService(resources.gpNextBridge.getRootPath()),
@@ -248,8 +248,6 @@ struct CocosJSApp {
     this.aboutVersionCode = about.versionCode;
     this.aboutBundleName = about.bundleName;
     this.aboutDataRoot = about.dataRoot;
-    this.aboutGameLicenseText = about.gameLicenseText;
-    this.aboutLucideLicenseText = about.lucideLicenseText;
 
     await coordinator.start();
 
@@ -542,6 +540,7 @@ struct CocosJSApp {
         directoryError: this.directoryError,
         directoryCanGoUp: this.directoryCanGoUp,
         directoryTruncated: this.directoryTruncated,
+        directoryPreview: this.directoryPreview,
         storageTotalBytes: this.storageTotalBytes,
         storageItems: this.storageItems,
         storageError: this.storageError,
@@ -551,8 +550,6 @@ struct CocosJSApp {
         aboutVersionCode: this.aboutVersionCode,
         aboutBundleName: this.aboutBundleName,
         aboutDataRoot: this.aboutDataRoot,
-        aboutGameLicenseText: this.aboutGameLicenseText,
-        aboutLucideLicenseText: this.aboutLucideLicenseText,
         onClose: () => { this.settingsController?.closeShellSettings(); },
         onToggleFill: () => { this.settingsController?.toggleFillScreen(); },
         onPickControlMode: (value: string) => { this.settingsController?.setControlMode(value); },
@@ -571,6 +568,10 @@ struct CocosJSApp {
         },
         onDirectoryUp: () => { this.appDirectoryController?.goUp(); },
         onDirectoryRefresh: () => { this.appDirectoryController?.refresh(); },
+        onDirectoryOpenFile: (relativePath: string) => {
+          this.appDirectoryController?.openFile(relativePath);
+        },
+        onDirectoryClosePreview: () => { this.appDirectoryController?.closePreview(); },
         onStorageRequestClear: (kind: string) => {
           this.appStorageController?.requestClear(kind);
         },

@@ -121,7 +121,7 @@ function loadMachine() {
   }
 
   /** 派发一个触摸事件到 document 上的处理器 */
-  function fire(type, { target, points, changed }) {
+  function fire(type, { target, points, changed, path }) {
     const handler = (doc._handlers[type] || [])[0];
     if (!handler) throw new Error('没有 ' + type + ' 处理器');
     const mk = (p) => ({ identifier: p.id, screenX: p.x, screenY: p.y, clientX: p.x, clientY: p.y, target });
@@ -137,6 +137,7 @@ function loadMachine() {
       preventDefault() {},
       stopPropagation() {},
     };
+    if (path) ev.composedPath = () => path;
     handler(ev);
   }
 
@@ -302,6 +303,36 @@ test('⑬ position:fixed 的可交互浮层必须放行（pointer-events:none �
     m.fire('touchstart', { target: el, points: [p(1, 50, 50)] });
     m.tick(60);
     assert.ok(m.events.length > 0, 'pointer-events:none 的装饰层不应放行（应翻译成游戏点击）');
+  }
+});
+// ---------- 契约 33：open Shadow DOM 模组面板 ----------
+// 实例：光源模组的 #pvz-natural-light-controls 是 fixed + pointer-events:none 的 open Shadow DOM 宿主，
+// 真正可点的按钮/面板在 shadow 内；事件 target 被重定向到宿主，父链走不进 shadow 树。
+test('㉝ 固定 open Shadow DOM 内的可交互控件必须放行（宿主 pointer-events:none 也可以）', () => {
+  const mk = (deepCs) => {
+    const m = loadMachine();
+    const host = makeTarget('shadow-host', 'pvz-natural-light-controls');
+    host.parentElement = m.body;
+    host._cs = { position: 'fixed', pointerEvents: 'none', display: 'block' };
+    host.shadowRoot = { mode: 'open' };
+    const deep = makeTarget('nl-panel-control', 'nl-tab-common');
+    deep.parentElement = null; // shadow root 直接宿主没有 light DOM parentElement
+    deep._cs = deepCs;
+    return { m, host, deep, path: [deep, host.shadowRoot, host, m.body] };
+  };
+  {
+    const { m, host, path } = mk({ position: 'absolute', pointerEvents: 'auto', display: 'block' });
+    m.fire('touchstart', { target: host, points: [p(1, 70, 70)], path });
+    m.tick(60);
+    m.fire('touchend', { target: host, points: [], path });
+    m.tick(60);
+    assert.equal(m.events.length, 0, 'Shadow DOM 内的真实控件应原样放行，不能合成到游戏画布');
+  }
+  {
+    const { m, host, path } = mk({ position: 'absolute', pointerEvents: 'none', display: 'block' });
+    m.fire('touchstart', { target: host, points: [p(1, 70, 70)], path });
+    m.tick(60);
+    assert.ok(m.events.length > 0, '深层目标 pointer-events:none 不是可交互控件，仍应翻译成游戏输入');
   }
 });
 // ---------- 契约 20：画布容器即使 position:fixed 也必须按游戏输入处理（配置表短路）----------

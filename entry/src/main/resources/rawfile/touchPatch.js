@@ -68,7 +68,10 @@ var PASS_THROUGH_RULES = {
     allowTags: { 'INPUT': true, 'TEXTAREA': true, 'SELECT': true },
     allowEditable: true,
     // 通用规则：固定定位且可交互（模组自建 HUD/胶囊/面板基本都是 position:fixed）
-    allowFixedInteractive: true
+    allowFixedInteractive: true,
+    // open Shadow DOM 外壳：宿主常设为 fixed + pointer-events:none，内部控件单独 pointer-events:auto。
+    // 事件 target 会被重定向到宿主，必须用 composedPath 的深层目标判断（如光源模组面板）。
+    allowFixedShadowUi: true
 };
 
 function hasAnyPrefix(value, prefixes) {
@@ -93,7 +96,54 @@ function hasAnyAttr(el, names) {
     return false;
 }
 
-function isGpPanelElement(target) {
+function elementStyle(el) {
+    if (typeof window.getComputedStyle !== 'function') { return null; }
+    try { return window.getComputedStyle(el, null); } catch (styleErr) { return null; }
+}
+
+/** 兼容真实 Element 与单测里的轻量元素桩；Document/Window/ShadowRoot 没有 tagName。 */
+function isElementNode(node) {
+    return !!node && typeof node === 'object' && typeof node.tagName === 'string';
+}
+
+/**
+ * 单个节点是否命中放行/游戏输入规则。
+ * 返回 null 表示继续沿祖先/路径查找；'game' 优先短路；'panel' 命中放行。
+ */
+function classifyPassThroughNode(el, rules) {
+    var elId = typeof el.id === 'string' ? el.id : '';
+    // ① 画布/容器：永远按游戏输入处理（先于一切放行规则）
+    if (rules.gameInputIds[elId] || el === getGameCanvas()) {
+        return 'game';
+    }
+    // ② id / 前缀
+    if (elId && (rules.allowIds[elId] || hasAnyPrefix(elId, rules.allowIdPrefixes))) {
+        return 'panel';
+    }
+    // ③ class 契约
+    if (el.classList && hasAnyClass(el.classList, rules.allowClasses)) {
+        return 'panel';
+    }
+    // ④ 属性契约（模组显式标记，推荐方式）
+    if (typeof el.hasAttribute === 'function' && hasAnyAttr(el, rules.allowAttrs)) {
+        return 'panel';
+    }
+    // ⑤ 固定定位且可交互（通用兜底）
+    if (rules.allowFixedInteractive) {
+        var cs = elementStyle(el);
+        if (cs && cs.position === 'fixed' && cs.pointerEvents !== 'none' && cs.display !== 'none') {
+            return 'panel';
+        }
+    }
+    // ⑥ 输入类元素
+    if (rules.allowTags[el.tagName] ||
+        (rules.allowEditable && el.isContentEditable === true)) {
+        return 'panel';
+    }
+    return null;
+}
+
+function isGpPanelElement(target, event) {
     var rules = PASS_THROUGH_RULES;
     // A8：负载用 <dialog>.showModal() 弹的窗口（更新说明 / 音乐包 / Github 关卡）必须交给 DOM，
     // 否则框里的关闭按钮点不动。
@@ -101,39 +151,44 @@ function isGpPanelElement(target) {
         document.querySelector(rules.modalSelector)) {
         return true;
     }
+    // 现代 ArkWeb/Chromium：用事件路径穿透 open Shadow DOM。
+    // 事件在 shadow 外被 retarget 到宿主；宿主若 pointer-events:none，普通父链完全看不到内部控件。
+    var eventPath = null;
+    if (event && typeof event.composedPath === 'function') {
+        try { eventPath = event.composedPath(); } catch (pathErr) { eventPath = null; }
+    }
+    if (eventPath && eventPath.length > 0) {
+        var deepTarget = null;
+        for (var pathIndex = 0; pathIndex < eventPath.length; pathIndex++) {
+            var pathNode = eventPath[pathIndex];
+            if (!isElementNode(pathNode)) { continue; }
+            if (deepTarget === null) { deepTarget = pathNode; }
+            var verdict = classifyPassThroughNode(pathNode, rules);
+            if (verdict === 'game') { return false; }
+            if (verdict === 'panel') { return true; }
+        }
+        if (rules.allowFixedShadowUi && deepTarget !== null) {
+            var deepCs = elementStyle(deepTarget);
+            var deepInteractive = !!(deepCs && deepCs.display !== 'none' && deepCs.pointerEvents !== 'none');
+            if (deepInteractive) {
+                for (var hostIndex = 0; hostIndex < eventPath.length; hostIndex++) {
+                    var candidate = eventPath[hostIndex];
+                    if (!isElementNode(candidate) || !candidate.shadowRoot) { continue; }
+                    var hostCs = elementStyle(candidate);
+                    if (hostCs && hostCs.position === 'fixed' && hostCs.display !== 'none') {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    // 没有 composedPath（旧内核/单测）时保留原来的 light DOM 祖先链遍历。
     var el = target;
     while (el && el !== document.body) {
-        var elId = typeof el.id === 'string' ? el.id : '';
-        // ① 画布/容器：永远按游戏输入处理（先于一切放行规则）
-        if (rules.gameInputIds[elId] || el === getGameCanvas()) {
-            return false;
-        }
-        // ② id / 前缀
-        if (elId && (rules.allowIds[elId] || hasAnyPrefix(elId, rules.allowIdPrefixes))) {
-            return true;
-        }
-        // ③ class 契约
-        if (el.classList && hasAnyClass(el.classList, rules.allowClasses)) {
-            return true;
-        }
-        // ④ 属性契约（模组显式标记，推荐方式）
-        if (typeof el.hasAttribute === 'function' && hasAnyAttr(el, rules.allowAttrs)) {
-            return true;
-        }
-        // ⑤ 固定定位且可交互（通用兜底）
-        if (rules.allowFixedInteractive && typeof window.getComputedStyle === 'function') {
-            try {
-                var cs = window.getComputedStyle(el, null);
-                if (cs && cs.position === 'fixed' && cs.pointerEvents !== 'none' && cs.display !== 'none') {
-                    return true;
-                }
-            } catch (styleErr) { }
-        }
-        // ⑥ 输入类元素
-        if (rules.allowTags[el.tagName] ||
-            (rules.allowEditable && el.isContentEditable === true)) {
-            return true;
-        }
+        var fallbackVerdict = classifyPassThroughNode(el, rules);
+        if (fallbackVerdict === 'game') { return false; }
+        if (fallbackVerdict === 'panel') { return true; }
         el = el.parentElement;
     }
     return false;
@@ -472,7 +527,7 @@ document.addEventListener("touchstart", function(event) {
         _twoFingerScrollActive = false;
         // 自愈：上一次按下若没正常抬起，清理残留活动按下态；已完成松手、只是 up 还在队列里的事件不受影响。
         forceCancelActivePress('新的 touchstart 到来时仍有残留按下态');
-        if (isGpPanelElement(event.target)) {
+        if (isGpPanelElement(event.target, event)) {
             _gestureTarget = null;   // 面板手势：整段放行，不翻译、不拦截
             return;
         }

@@ -33,6 +33,10 @@ export interface GpNextArgs {
   files?: GpNextPackFile[];
   /** gp_next_capture_local_pack 用：本地包源路径（如 gp-next/packs/xxx） */
   source?: string;
+  /** 大模组原生暂存读块/安装（壳层扩展） */
+  snapshotId?: string;
+  offset?: number;
+  length?: number;
   /** gp_next_shell_log 用：垫片侧的一行诊断文本 */
   message?: string;
   /** 0.16.31 gp_next_remove_local_sources 用：要删除的本地包源（`{path, fingerprint}` 或纯字符串） */

@@ -190,6 +190,66 @@ export class GpNextPackStore {
   }
 
   /**
+   * 安装原生暂存快照：逐文件做内核级 copyFileSync，不把内容编码成 base64 过桥。
+   * 先在 installed/ 的同级临时目录准备，全部成功后再 rename 发布。
+   * @returns 已存在同 digest 包时为 true（reused）
+   */
+  installPreparedSnapshot(digest: string, entries: GpNextPreparedInstallEntry[]): boolean {
+    if (digest.length === 0) {
+      throw new Error('安装大包失败: digest 为空');
+    }
+    const packDir: string = this.pathGuard.packDirOf(digest);
+    if (fs.accessSync(packDir)) {
+      this.logLine(`[install-native-reuse] digest=${digest} dir=${packDir}`);
+      return true;
+    }
+    const installedDir: string = this.pathGuard.dirname(packDir);
+    this.fsService.ensureDir(installedDir);
+    const tempDir: string =
+      `${installedDir}/.pending-native-${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
+    this.fsService.ensureDir(tempDir);
+    let published: boolean = false;
+    try {
+      for (let index = 0; index < entries.length; index++) {
+        const entry: GpNextPreparedInstallEntry = entries[index];
+        const relative: string = entry.path.replace(/^\/+/, '');
+        if (relative.length === 0) {
+          continue;
+        }
+        const target: string = this.pathGuard.resolve(`${tempDir}/${relative}`, undefined);
+        this.fsService.ensureDir(this.pathGuard.dirname(target));
+        fs.copyFileSync(entry.source, target);
+      }
+      try {
+        fs.renameSync(tempDir, packDir);
+      } catch (renameErr) {
+        if (fs.accessSync(packDir)) {
+          this.logLine(`[install-native-reuse] digest=${digest} dir=${packDir}`);
+          return true;
+        }
+        throw renameErr as Error;
+      }
+      published = true;
+      console.info(`[gp-next-bridge] 已原生安装大包 ${digest}（${entries.length} 个文件）`);
+      this.logLine(`[install-native] digest=${digest} files=${entries.length} dir=${packDir}`);
+      return false;
+    } catch (installErr) {
+      console.warn(`[gp-next-bridge] 原生安装大包失败: ${errText(installErr as Object)}`);
+      throw installErr as Error;
+    } finally {
+      if (!published) {
+        try {
+          if (fs.accessSync(tempDir)) {
+            this.fsService.removeDirectoryRecursive(tempDir);
+          }
+        } catch (cleanupErr) {
+          console.warn(`[gp-next-bridge] 清理安装临时目录失败: ${tempDir}`);
+        }
+      }
+    }
+  }
+
+  /**
    * 抓取本地包源：目录返回递归文件列表，单个文件返回 zip 的 base64；越界返回空结果。
    * @throws { BusinessError } 文件系统调用失败时向上抛出，由 invoke 统一转成失败响应
    */
@@ -289,4 +349,9 @@ function errText(err: Object): string {
     return businessError.message;
   }
   return String(err);
+}
+
+export interface GpNextPreparedInstallEntry {
+  path: string;
+  source: string;
 }

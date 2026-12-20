@@ -25,6 +25,18 @@ export const PAYLOAD_DIR: string = 'game/';
 const DESKTOP_MAIN_SCRIPT: string = PAYLOAD_DIR + 'assets/main/index.js';
 const TOUCH_MAIN_SCRIPT: string = PAYLOAD_DIR + 'assets/main/index.touch.js';
 
+/**
+ * 大模组低内存导入覆盖层：只针对当前 GP-Next 0.16.31 的三个 hashed 模块，
+ * 原始 `rawfile/game/` 保持原样，修正版纳入 Git 放在 rawfile/gpnext-overrides/。
+ * 换上游负载后 hashed 文件名变化，这里不会误命中；届时按新文件名重新生成覆盖模块。
+ */
+const GP_NEXT_OVERRIDE_FILES: string[] = [
+  PAYLOAD_DIR + 'assets/mod-package-picker-BSXKTWcy.js',
+  PAYLOAD_DIR + 'assets/local-pack-sync-DxGF4woZ.js',
+  PAYLOAD_DIR + 'assets/pack-install-store-C1LPRXIN.js'
+];
+const GP_NEXT_OVERRIDE_DIR: string = 'gpnext-overrides/';
+
 /** 留在 rawfile 根、由壳层自己提供的文件：不补负载前缀 */
 const SHELL_ROOT_FILES: string[] = ['touchPatch.js', 'storageBridge.js', 'perfHooks.js'];
 
@@ -126,6 +138,10 @@ export class PayloadServer {
    * 返回的 servedPath 同时作为 CodeCache 种子：两种模式共用同一请求 URL，但缓存必须分开。
    */
   private static resolveServedPath(rawFilePath: string, controlMode: string): string {
+    if (GP_NEXT_OVERRIDE_FILES.indexOf(rawFilePath) >= 0) {
+      const slash: number = rawFilePath.lastIndexOf('/');
+      return GP_NEXT_OVERRIDE_DIR + rawFilePath.substring(slash + 1);
+    }
     if (normalizeControlMode(controlMode) === CONTROL_MODE_TOUCH &&
       rawFilePath === DESKTOP_MAIN_SCRIPT) {
       return TOUCH_MAIN_SCRIPT;

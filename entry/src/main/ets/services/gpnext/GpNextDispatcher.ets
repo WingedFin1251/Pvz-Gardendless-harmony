@@ -8,6 +8,7 @@ import { GpNextFsService } from './GpNextFsService';
 import { GpNextPackageImporter } from './GpNextPackageImporter';
 import { GpNextPackStore } from './GpNextPackStore';
 import { GpNextPathGuard } from './GpNextPathGuard';
+import { GpNextPreparedInstallResult, GpNextPreparedSnapshotInfo, GpNextPreparedSnapshots } from './GpNextPreparedSnapshots';
 import {
   GpNextArgs, GpNextBytesValue, GpNextDialogFilter, GpNextHeaders, GpNextImportPackages,
   GpNextOpenExternal, GpNextOptions, GpNextPackFile, GpNextPackIndexEnvelope,
@@ -37,6 +38,7 @@ export class GpNextDispatcher {
   private readonly packStore: GpNextPackStore;
   private readonly packageImporter: GpNextPackageImporter;
   private readonly exportService: GpNextExportService;
+  private readonly preparedSnapshots: GpNextPreparedSnapshots;
   private baseDir: string;
   private incomingDir: string;
   private base64: util.Base64Helper = new util.Base64Helper();
@@ -65,6 +67,10 @@ export class GpNextDispatcher {
     this.exportService = exportService;
     this.baseDir = pathGuard.getBaseDir();
     this.incomingDir = pathGuard.getIncomingDir();
+    this.preparedSnapshots = new GpNextPreparedSnapshots(pathGuard, fsService, packStore,
+      (line: string): void => {
+        diagnostics.appendLog(line);
+      });
   }
 
   /**
@@ -282,6 +288,33 @@ export class GpNextDispatcher {
       case 'gp_next_capture_local_pack': {
         const source: string = args && args.source ? args.source : '';
         return JSON.stringify(this.packStore.captureLocalPack(source));
+      }
+      // 大模组低内存导入协议（0.16.31 壳层扩展）：原生暂存/按块读取/原生复制安装。
+      // payload 覆盖模块只在 ZIP 或超过阈值的文件夹导入时走这里，小模组仍走原链路。
+      case 'gp_next_prepare_large_snapshot': {
+        const source: string = args && args.source ? args.source : '';
+        const prepared: GpNextPreparedSnapshotInfo = await this.preparedSnapshots.prepare(source);
+        return JSON.stringify(prepared);
+      }
+      case 'gp_next_read_prepared_snapshot_chunk': {
+        const snapshotId: string = args && args.snapshotId ? args.snapshotId : '';
+        const path: string = args && args.path ? args.path : '';
+        const offset: number = args && args.offset !== undefined ? args.offset : 0;
+        if (!args || args.length === undefined) {
+          throw new Error('暂存快照分块读取缺少 length');
+        }
+        const bytes: Uint8Array = this.preparedSnapshots.readChunk(snapshotId, path, offset, args.length);
+        const value: GpNextBytesValue = {
+          __gpNextBytes: this.base64.encodeToStringSync(bytes)
+        };
+        return JSON.stringify(value);
+      }
+      case 'gp_next_install_prepared_snapshot': {
+        const snapshotId: string = args && args.snapshotId ? args.snapshotId : '';
+        const digest: string = args && args.digest ? args.digest : '';
+        const installed: GpNextPreparedInstallResult =
+          this.preparedSnapshots.install(snapshotId, digest);
+        return JSON.stringify(installed);
       }
 
       // ---- 云存档（payload 0.16.1 新增；本壳层没有云后端，按真实语义回值）----

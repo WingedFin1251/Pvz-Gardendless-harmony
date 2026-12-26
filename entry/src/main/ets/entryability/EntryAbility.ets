@@ -3,6 +3,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';  // 新增导入，用于 WebView 性能优化
+import { preferences } from '@kit.ArkData';
+import { DEFAULT_PC_START_FULLSCREEN, PREF_PC_START_FULLSCREEN } from '../services/storage/ShellPrefs';
+import { applyPcWindowMode, isPcWindowMode } from '../services/window/PcWindowMode';
 
 
 const DOMAIN = 0x0000;
@@ -17,6 +20,9 @@ const DOMAIN = 0x0000;
 const IS_2IN1: boolean = deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_2IN1;
 
 export default class EntryAbility extends UIAbility {
+  private mainWindow?: window.Window;
+  private freeWindowCallback?: (isFreeWindowMode: boolean) => void;
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     void want;
     void launchParam;
@@ -74,27 +80,24 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
   }
 
-  // 全屏设置（异步）
-  // 注：方法内两处调用在 2in1 上属官方文档所述「不生效也不报错」的接口，
-  // 用 // @SuppressWarnings syscap 屏蔽多设备告警（注释形式只作用于紧邻的下一行语句）。
+  /** 读取 PC/电脑模式启动时全屏偏好；读不到时按默认关闭处理。 */
+  private async readPcStartFullscreen(): Promise<boolean> {
+    try {
+      const prefs = await preferences.getPreferences(this.context, { name: 'game_save' });
+      return await prefs.get(PREF_PC_START_FULLSCREEN, DEFAULT_PC_START_FULLSCREEN) as boolean;
+    } catch (err) {
+      const error = err as BusinessError;
+      hilog.warn(DOMAIN, 'testTag', '读取 PC 启动全屏偏好失败: %{public}s', error.message);
+      return DEFAULT_PC_START_FULLSCREEN;
+    }
+  }
+
+  // 窗口模式设置（异步）：2in1 与平板电脑模式按 PC 形态处理，普通平板/手机保持沉浸式全屏。
   private async setFullScreen(mainWindow: window.Window): Promise<void> {
     try {
-      if (IS_2IN1) {
-        // PC / 2in1：**只做普通最大化，不要默认进入沉浸式全屏**。
-        // 实测（鸿蒙电脑）：maximize() 不传参时用的是 MaximizePresentation.ENTER_IMMERSIVE，
-        // 即"最大化 + 进入全屏"——全屏状态下画面边缘会被吞掉一点点；而普通最大化
-        // （保留任务栏）完全没有这个问题。故显式传 EXIT_IMMERSIVE。
-        // 布局同时**避让系统栏**（setWindowLayoutFullScreen(false)）：否则布局会延伸到
-        // 任务栏之下，窗口底边会被任务栏盖住。
-        // 附注：2in1 无手机/平板式状态栏与导航条，setWindowSystemBarEnable 在此不生效（官方「设备行为差异」）。
-        await mainWindow.setWindowLayoutFullScreen(false);
-        await mainWindow.maximize(window.MaximizePresentation.EXIT_IMMERSIVE);
-      } else {
-        // 手机/平板：沉浸式布局 + 隐藏状态栏和导航栏
-        await mainWindow.setWindowLayoutFullScreen(true);
-        // @SuppressWarnings syscap
-        await mainWindow.setWindowSystemBarEnable([]);
-      }
+      const pcMode: boolean = isPcWindowMode(mainWindow);
+      const startFullscreen: boolean = pcMode ? await this.readPcStartFullscreen() : false;
+      await applyPcWindowMode(mainWindow, pcMode, startFullscreen);
 
       // 窗口背景色：Stage 模型下需在 loadContent() 生效后调用（见 onWindowStageCreate）
       // @SuppressWarnings syscap
@@ -104,9 +107,37 @@ export default class EntryAbility extends UIAbility {
       // （真机上曾观测到切到后台后因内存压力被 LowMemoryKill / SwapFull 杀掉）。
       await mainWindow.setWindowKeepScreenOn(true);
 
-      hilog.info(DOMAIN, 'testTag', '全屏沉浸设置成功');
+      hilog.info(DOMAIN, 'testTag', '窗口模式设置成功: pcMode=%{public}s startFullscreen=%{public}s',
+        pcMode ? 'true' : 'false', startFullscreen ? 'true' : 'false');
     } catch (err) {
       hilog.error(DOMAIN, 'testTag', '设置全屏或系统栏失败: %{public}s', (err as BusinessError).message);
+    }
+  }
+
+  /** 平板在普通模式与电脑模式之间切换时，按当前偏好重新应用窗口形态。 */
+  private async handleFreeWindowModeChange(mainWindow: window.Window, isFreeWindowMode: boolean): Promise<void> {
+    try {
+      const pcMode: boolean = IS_2IN1 || isFreeWindowMode;
+      const startFullscreen: boolean = pcMode ? await this.readPcStartFullscreen() : false;
+      await applyPcWindowMode(mainWindow, pcMode, startFullscreen);
+      hilog.info(DOMAIN, 'testTag', '自由窗口模式变化: pcMode=%{public}s startFullscreen=%{public}s',
+        pcMode ? 'true' : 'false', startFullscreen ? 'true' : 'false');
+    } catch (err) {
+      hilog.error(DOMAIN, 'testTag', '切换自由窗口模式失败: %{public}s', (err as BusinessError).message);
+    }
+  }
+
+  private registerFreeWindowModeListener(mainWindow: window.Window): void {
+    if (IS_2IN1) {
+      return;
+    }
+    try {
+      this.freeWindowCallback = (isFreeWindowMode: boolean): void => {
+        void this.handleFreeWindowModeChange(mainWindow, isFreeWindowMode);
+      };
+      mainWindow.on('freeWindowModeChange', this.freeWindowCallback);
+    } catch (err) {
+      hilog.warn(DOMAIN, 'testTag', '监听自由窗口模式变化失败: %{public}s', (err as BusinessError).message);
     }
   }
 
@@ -158,9 +189,11 @@ export default class EntryAbility extends UIAbility {
       // 获取主窗口，设置全屏 + 横屏 + 屏幕常亮
       windowStage.getMainWindow()
         .then(async (mainWindow) => {
+          this.mainWindow = mainWindow;
           await this.setFullScreen(mainWindow);
           await this.setLandscapeOrientation(mainWindow);
           await this.setKeepScreenOn(mainWindow);
+          this.registerFreeWindowModeListener(mainWindow);
         })
         .catch((error: BusinessError) => {
           hilog.error(DOMAIN, 'testTag', '获取主窗口失败: %{public}s', error.message);
@@ -169,6 +202,15 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    if (this.mainWindow && this.freeWindowCallback) {
+      try {
+        this.mainWindow.off('freeWindowModeChange', this.freeWindowCallback);
+      } catch (err) {
+        hilog.warn(DOMAIN, 'testTag', '取消自由窗口模式监听失败: %{public}s', (err as BusinessError).message);
+      }
+    }
+    this.mainWindow = undefined;
+    this.freeWindowCallback = undefined;
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
   }
 

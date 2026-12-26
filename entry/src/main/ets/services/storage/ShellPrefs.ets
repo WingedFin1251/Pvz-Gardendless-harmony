@@ -9,7 +9,8 @@ import {
  *
  * ⚠️ 与 `services/storage/PreferenceStore.ets` 分工不同，别混：
  *   · **本文件**：壳层自己的键 —— `webview_fullscreen`（铺满/留边）、`expected_refresh`（期望刷新率）、
- *     `control_mode`（触摸为主 / 鼠标为主）、`settings_hint_seen`（首次提示只弹一次）。键名与默认值都定义在这里，页面只调用方法。
+ *     `control_mode`（触摸为主 / 鼠标为主）、`settings_hint_seen`（首次提示只弹一次）、
+ *     `pc_start_fullscreen`（PC/电脑模式启动时全屏）。键名与默认值都定义在这里，页面只调用方法。
  *   · `services/storage/PreferenceStore.ets`：**网页侧**白名单键（`PvZ2_PlayerProperties` / `PvZ2_Settings`）
  *     的上报落盘与 `flush()` 去抖。
  * 两者共用同一个 Preferences store（`game_save`），但键名各自独立、互不影响。
@@ -25,8 +26,12 @@ export const PREF_EXPECTED_REFRESH: string = 'expected_refresh';
 export const PREF_CONTROL_MODE: string = 'control_mode';
 /** 首次启动提示（长按 GP 按钮打开设置）的键名 */
 export const PREF_SETTINGS_HINT_SEEN: string = 'settings_hint_seen';
+/** PC/电脑模式启动时是否进入全屏的键名 */
+export const PREF_PC_START_FULLSCREEN: string = 'pc_start_fullscreen';
 /** 期望刷新率的首次启动默认值（面板可改，改完即持久化） */
 export const DEFAULT_EXPECTED_REFRESH: string = '120';
+/** PC/电脑模式启动时默认不进入全屏（普通最大化） */
+export const DEFAULT_PC_START_FULLSCREEN: boolean = false;
 
 /**
  * 首次启动且没有存储值时：手机/平板默认触摸为主，2in1 默认鼠标为主。
@@ -113,6 +118,26 @@ export class ShellPrefs {
   /** 写操控方式：切换时立即落盘，供下次启动与再次重载负载时固定选择。 */
   async saveControlMode(value: string): Promise<void> {
     await this.put(PREF_CONTROL_MODE, normalizeControlMode(value), '操控方式');
+  }
+
+  /** 读 PC/电脑模式启动时全屏偏好；未设置时默认关闭。 */
+  async loadPcStartFullscreen(): Promise<boolean> {
+    const store = this.prefs;
+    if (!store) {
+      return DEFAULT_PC_START_FULLSCREEN;
+    }
+    try {
+      return await store.get(PREF_PC_START_FULLSCREEN, DEFAULT_PC_START_FULLSCREEN) as boolean;
+    } catch (err) {
+      const error = err as BusinessError;
+      console.error(`读取 PC 启动全屏偏好失败: code=${error.code}, message=${error.message}`);
+      return DEFAULT_PC_START_FULLSCREEN;
+    }
+  }
+
+  /** 写 PC/电脑模式启动时全屏偏好。 */
+  async savePcStartFullscreen(value: boolean): Promise<void> {
+    await this.put(PREF_PC_START_FULLSCREEN, value, 'PC 启动全屏');
   }
 
   /** 读"首次提示是否已弹过" */

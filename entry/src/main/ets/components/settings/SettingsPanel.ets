@@ -43,6 +43,8 @@ import { AppStorageItem, formatStorageBytes } from '../../services/files/AppStor
 export struct SettingsPanel {
   // —— 显示值（父组件传入） ——
   @Prop isFillScreen: boolean = true;
+  @Prop pcStartFullscreen: boolean = false;
+  @Prop showPcFullscreenOption: boolean = false;
   @Prop controlMode: string = 'touch';
   @Prop currentRefresh: number = 0;
   @Prop expectedRefresh: string = '120';
@@ -76,6 +78,7 @@ export struct SettingsPanel {
   // —— 动作（父组件实现） ——
   onClose: () => void = () => { };
   onToggleFill: () => void = () => { };
+  onTogglePcStartFullscreen: () => void = () => { };
   onPickControlMode: (value: string) => void = (value: string) => { };
   onPickRefresh: (value: string) => void = () => { };
   onRefreshEngine: () => void = () => { };
@@ -499,9 +502,12 @@ export struct SettingsPanel {
       if (this.section === 0) {
         SettingsScreenSection({
           isFillScreen: this.isFillScreen,
+          pcStartFullscreen: this.pcStartFullscreen,
+          showPcFullscreenOption: this.showPcFullscreenOption,
           isCompact: this.isCompact(),
           wideLayout: this.useWideOptions(),
-          onToggleFill: () => { this.onToggleFill(); }
+          onToggleFill: () => { this.onToggleFill(); },
+          onTogglePcStartFullscreen: () => { this.onTogglePcStartFullscreen(); }
         })
       } else if (this.section === 1) {
         SettingsControlSection({

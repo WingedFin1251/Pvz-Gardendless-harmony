@@ -1,4 +1,4 @@
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { PanelActions } from './PanelActions';
 import { RefreshVote, readDisplayInfo } from '../performance/RefreshVote';
 import { DEFAULT_EXPECTED_REFRESH, ShellPrefs } from '../storage/ShellPrefs';
@@ -15,6 +15,8 @@ const HIGH_REFRESH_MIN: number = 60;
 export interface ShellSettingsState {
   shellSettingsOpen: boolean;
   isFillScreen: boolean;
+  pcStartFullscreen: boolean;
+  showPcFullscreenOption: boolean;
   controlMode: string;
   expectedRefresh: string;
   currentRefresh: number;
@@ -30,6 +32,7 @@ export interface ShellSettingsHost {
   runJs: (script: string) => Promise<string>;
   notify: (message: string, duration: number) => void;
   applyControlMode: (mode: string) => void;
+  applyPcStartFullscreen: (enabled: boolean) => void;
   refreshWeb: () => void;
 }
 
@@ -45,6 +48,8 @@ export class ShellSettingsController {
 
   private shellSettingsOpen: boolean = false;
   private isFillScreen: boolean = false;
+  private pcStartFullscreen: boolean = false;
+  private showPcFullscreenOption: boolean = false;
   private controlMode: string = CONTROL_MODE_TOUCH;
   private expectedRefresh: string = DEFAULT_EXPECTED_REFRESH;
   private currentRefresh: number = 0;
@@ -59,12 +64,19 @@ export class ShellSettingsController {
   constructor(shellPrefs: ShellPrefs, host: ShellSettingsHost) {
     this.shellPrefs = shellPrefs;
     this.host = host;
+    try {
+      this.showPcFullscreenOption = deviceInfo.deviceType === '2in1' || deviceInfo.deviceType === 'tablet';
+    } catch (err) {
+      this.showPcFullscreenOption = false;
+    }
   }
 
   private snapshot(): ShellSettingsState {
     return {
       shellSettingsOpen: this.shellSettingsOpen,
       isFillScreen: this.isFillScreen,
+      pcStartFullscreen: this.pcStartFullscreen,
+      showPcFullscreenOption: this.showPcFullscreenOption,
       controlMode: this.controlMode,
       expectedRefresh: this.expectedRefresh,
       currentRefresh: this.currentRefresh,
@@ -95,9 +107,11 @@ export class ShellSettingsController {
   /** 启动恢复：壳层自己的“铺满画面 / 期望刷新率”偏好（Preferences 由页面 attach 后调用）。 */
   async restorePreferences(): Promise<void> {
     const fill: boolean = await this.shellPrefs.loadFillScreen();
+    const pcFullscreen: boolean = await this.shellPrefs.loadPcStartFullscreen();
     const expected: string = await this.shellPrefs.loadExpectedRefresh();
     const mode: string = await this.shellPrefs.loadControlMode();
     this.isFillScreen = fill;
+    this.pcStartFullscreen = pcFullscreen;
     this.expectedRefresh = expected;
     this.controlMode = normalizeControlMode(mode);
     this.host.applyControlMode(this.controlMode);
@@ -340,6 +354,15 @@ export class ShellSettingsController {
     this.emit();
     this.host.notify(this.isFillScreen ? '画面：铺满' : '画面：3:2 ~ 19:10 留边', 2000);
     await this.shellPrefs.saveFillScreen(this.isFillScreen);
+  }
+
+  /** 切换 PC/电脑模式启动时全屏，并持久化；PC 形态下立即应用。 */
+  async togglePcStartFullscreen(): Promise<void> {
+    this.pcStartFullscreen = !this.pcStartFullscreen;
+    this.emit();
+    this.host.notify(this.pcStartFullscreen ? '启动时全屏：开启' : '启动时全屏：关闭', 2000);
+    await this.shellPrefs.savePcStartFullscreen(this.pcStartFullscreen);
+    this.host.applyPcStartFullscreen(this.pcStartFullscreen);
   }
 
   /** 页面不可见：停止投票并关闭设置面板（清理轮询定时器）。 */

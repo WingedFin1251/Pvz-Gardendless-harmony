@@ -31,6 +31,7 @@ export interface StartupHooks {
   applyInjectedScript: (baseScript: string, injectedScript: string) => void;
   markInjectedScriptReady: () => void;
   notify: (message: string, duration: number) => void;
+  applyPcStartFullscreen: (enabled: boolean) => void;
   openExternal: (url: string) => void;
   showDataDir: () => Promise<void>;
   getContext: () => common.UIAbilityContext | undefined;
@@ -107,6 +108,9 @@ export class StartupCoordinator {
       },
       applyControlMode: (mode: string): void => {
         this.webSession.setControlMode(mode);
+      },
+      applyPcStartFullscreen: (enabled: boolean): void => {
+        hooks.applyPcStartFullscreen(enabled);
       },
       refreshWeb: (): void => {
         this.webSession.refresh();

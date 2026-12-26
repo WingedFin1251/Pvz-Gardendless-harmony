@@ -1,4 +1,5 @@
 import { common, Want } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { FilePickerHost } from '../services/files/FilePickerHost';
 import { AppDirectoryEntry, AppDirectoryService, AppFilePreview } from '../services/files/AppDirectoryService';
 import { AppDirectoryController, AppDirectoryViewState } from '../services/files/AppDirectoryController';
@@ -31,6 +32,7 @@ import {
 import {
   StartupCoordinator, StartupHooks, StartupResources
 } from '../services/web/StartupCoordinator';
+import { applyPcWindowMode, isPcWindowMode } from '../services/window/PcWindowMode';
 
 
 // GP 入口按钮的无操作自动贴边隐藏延迟（ms）。
@@ -120,6 +122,8 @@ struct CocosJSApp {
 
   // true：Web 铺满整屏；false：约束在 3:2 ~ 17:9，超出部分留黑边
   @State isFillScreen: boolean = false;
+  @State private pcStartFullscreen: boolean = false;
+  @State private showPcFullscreenOption: boolean = false;
   // 当前生效的操控方式：touch（触摸为主）/ mouse（鼠标为主），面板切换会立即重启负载
   @State controlMode: string = CONTROL_MODE_TOUCH;
 
@@ -173,6 +177,8 @@ struct CocosJSApp {
           this.settingsOverlayMounted = true;
         }
         this.isFillScreen = state.isFillScreen;
+        this.pcStartFullscreen = state.pcStartFullscreen;
+        this.showPcFullscreenOption = state.showPcFullscreenOption;
         this.controlMode = state.controlMode;
         this.expectedRefresh = state.expectedRefresh;
         this.currentRefresh = state.currentRefresh;
@@ -196,6 +202,9 @@ struct CocosJSApp {
       },
       notify: (message: string, duration: number): void => {
         this.showStatusMessage(message, duration);
+      },
+      applyPcStartFullscreen: (enabled: boolean): void => {
+        this.applyPcStartFullscreen(enabled);
       },
       openExternal: (url: string): void => {
         this.openExternal(url);
@@ -464,6 +473,25 @@ struct CocosJSApp {
     }, duration);
   }
 
+  /** 设置面板切换“启动时全屏”后，PC/电脑模式下立即应用；普通平板模式不改变窗口。 */
+  private async applyPcStartFullscreen(enabled: boolean): Promise<void> {
+    try {
+      const context = this.getUIContext()?.getHostContext() as common.UIAbilityContext;
+      if (!context) {
+        return;
+      }
+      const mainWindow = await window.getLastWindow(context);
+      if (!isPcWindowMode(mainWindow)) {
+        return;
+      }
+      await applyPcWindowMode(mainWindow, true, enabled);
+    } catch (err) {
+      const error = err as BusinessError;
+      console.error(`切换启动全屏失败: code=${error.code}, message=${error.message}`);
+      this.showStatusMessage('切换全屏失败', 2000);
+    }
+  }
+
   @Builder
   dialogOverlay() {
     if (this.jsDialogVisible) {
@@ -521,6 +549,8 @@ struct CocosJSApp {
         visible: this.shellSettingsOpen,
         onExited: () => { this.settingsOverlayMounted = false; },
         isFillScreen: this.isFillScreen,
+        pcStartFullscreen: this.pcStartFullscreen,
+        showPcFullscreenOption: this.showPcFullscreenOption,
         controlMode: this.controlMode,
         currentRefresh: this.currentRefresh,
         expectedRefresh: this.expectedRefresh,
@@ -552,6 +582,7 @@ struct CocosJSApp {
         aboutDataRoot: this.aboutDataRoot,
         onClose: () => { this.settingsController?.closeShellSettings(); },
         onToggleFill: () => { this.settingsController?.toggleFillScreen(); },
+        onTogglePcStartFullscreen: () => { this.settingsController?.togglePcStartFullscreen(); },
         onPickControlMode: (value: string) => { this.settingsController?.setControlMode(value); },
         onPickRefresh: (value: string) => { this.settingsController?.setExpectedRefresh(value); },
         onRefreshEngine: () => {

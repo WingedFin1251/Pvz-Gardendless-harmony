@@ -4,9 +4,12 @@ import { PANEL_BODY_FS_COMPACT, PANEL_BODY_FS_NORMAL } from './SettingsStyle';
 @Component
 export struct SettingsScreenSection {
   @Prop isFillScreen: boolean = true;
+  @Prop pcStartFullscreen: boolean = false;
+  @Prop showPcFullscreenOption: boolean = false;
   @Prop isCompact: boolean = false;
   @Prop wideLayout: boolean = true;
   onToggleFill: () => void = () => { };
+  onTogglePcStartFullscreen: () => void = () => { };
 
   private isScreenOptionOn(value: string): boolean {
     if (value === 'fill') {
@@ -134,6 +137,41 @@ export struct SettingsScreenSection {
         .fontColor($r('app.color.panel_text_secondary'))
         .lineHeight(this.isCompact ? 18 : 20)
         .margin({ top: 10 })
+
+      if (this.showPcFullscreenOption) {
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text('启动时全屏')
+              .fontSize(this.isCompact ? 14 : 15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.panel_text_primary'))
+              .lineHeight(20)
+            Text('在鸿蒙 PC 或平板电脑模式下，启动时进入全屏；关闭则普通最大化。')
+              .fontSize(11)
+              .fontColor($r('app.color.panel_text_secondary'))
+              .lineHeight(16)
+              .maxLines(2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.pcStartFullscreen })
+            .selectedColor($r('app.color.panel_primary'))
+            .accessibilityText('启动时全屏')
+            .onChange((isOn: boolean) => {
+              if (isOn !== this.pcStartFullscreen) {
+                this.onTogglePcStartFullscreen();
+              }
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+        .backgroundColor($r('app.color.panel_row_bg'))
+        .border({ width: 1, color: $r('app.color.panel_control_border') })
+        .borderRadius(8)
+        .margin({ top: 10 })
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

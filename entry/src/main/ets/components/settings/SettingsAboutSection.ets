@@ -99,7 +99,7 @@ export struct SettingsAboutSection {
           .fontColor($r('app.color.panel_text_primary'))
           .lineHeight(20)
 
-        Text('《PvZ2 Gardendless》是由爱好者制作的《植物大战僵尸 2》同人重制项目，本应用为其 HarmonyOS / OpenHarmony 非官方移植。与 EA、宝开（PopCap）无关。')
+        Text('《PvZ2 Gardendless》是由来自 bilibili 的南Garden及其团队制作的《植物大战僵尸 2》同人重制项目，本应用为其 HarmonyOS / OpenHarmony 非官方移植。与 EA、宝开（PopCap）无关。')
           .fontSize(PANEL_SMALL_FS)
           .fontColor($r('app.color.panel_text_secondary'))
           .lineHeight(18)

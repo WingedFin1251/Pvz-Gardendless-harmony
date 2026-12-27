@@ -4,7 +4,7 @@
 
 | 版本 | 说明 |
 | :--- | :--- |
-| [v0.16.31(fix2)](v0.16.31-fix2.md) | 包名统一为 `com.Gardendless.game`（旧 GP-Next 为 `com.gardendless.gpnext`）；大体积模组低内存导入、Shadow DOM 模组面板触控；设置与 PC/平板电脑模式改进 |
+| [v0.16.31(fix2)](v0.16.31-fix2.md) | 应用名去掉 GP-Next 后缀，包名统一为 `com.Gardendless.game`（旧包名 `com.gardendless.gpnext`）；大体积模组低内存导入、Shadow DOM 模组面板触控；设置与 PC/平板电脑模式改进 |
 | [v0.16.31(fix1)](v0.16.31-fix1.md) | 修部分模组浮层点不动（触摸层放行 fixed 浮层）；与 0.16.31 同版本号 |
 | [v0.16.31](v0.16.31.md) | 负载 0.16.31；加入黄油生菜、修 GitHub 关卡不刷新、补卸载包源与退出/开链接 |
 | [v0.16.27](v0.16.27.md) | 负载 0.16.27（GP-Next 1.6.0）；修导出空文件、修 GitHub 关卡不可玩、补音乐包导入 |

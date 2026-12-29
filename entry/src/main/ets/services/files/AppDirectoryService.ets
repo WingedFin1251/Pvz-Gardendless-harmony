@@ -138,11 +138,11 @@ export class AppDirectoryService {
   }
 
   private async decodeImagePreview(fullPath: string): Promise<image.PixelMap> {
-    const file = fs.openSync(fullPath, fs.OpenMode.READ_ONLY);
+    const file: fs.File = await fs.open(fullPath, fs.OpenMode.READ_ONLY);
     try {
-      const source = image.createImageSource(file.fd);
+      const source: image.ImageSource = image.createImageSource(file.fd);
       try {
-        const info: image.ImageInfo = source.getImageInfoSync();
+        const info: image.ImageInfo = await source.getImageInfo();
         const longestSide: number = Math.max(info.size.width, info.size.height, 1);
         const scale: number = Math.min(1, MAX_IMAGE_PREVIEW_SIDE / longestSide);
         const desiredWidth: number = Math.max(1, Math.round(info.size.width * scale));
@@ -153,12 +153,12 @@ export class AppDirectoryService {
             height: desiredHeight
           }
         };
-        return source.createPixelMapSync(options);
+        return await source.createPixelMap(options);
       } finally {
         await source.release();
       }
     } finally {
-      fs.closeSync(file);
+      await fs.close(file);
     }
   }
 

@@ -118,8 +118,8 @@ export class StorageBackup {
       const candidate: string = writeCandidates[i];
       let handle: fs.File | undefined = undefined;
       try {
-        handle = fs.openSync(candidate, fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC | fs.OpenMode.CREATE);
-        written = fs.writeSync(handle.fd, payload);
+        handle = await fs.open(candidate, fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC | fs.OpenMode.CREATE);
+        written = await fs.write(handle.fd, payload);
         console.info(`[A6] 写入成功（第 ${i + 1} 种路径形式），${written} 字节`);
         lastError = '';
         break;
@@ -129,7 +129,7 @@ export class StorageBackup {
         console.warn(`[A6] 第 ${i + 1} 种路径形式写入失败: ${lastError}`);
       } finally {
         if (handle !== undefined) {
-          try { fs.closeSync(handle); } catch (closeErr) {
+          try { await fs.close(handle); } catch (closeErr) {
             console.warn(`关闭备份文件失败: ${(closeErr as BusinessError).message}`);
           }
         }

@@ -84,11 +84,19 @@ export class AppDirectoryController {
     this.showDirectory(this.parentPath(this.currentPath));
   }
 
-  /** 只读打开文件预览；异步完成前若用户已切换目录则丢弃旧结果。 */
+  /** 只读打开文件预览；仅展示最近一次点击的文件。 */
   async openFile(relativePath: string): Promise<void> {
+    this.generation++;
     const requestGeneration: number = this.generation;
     const preview: AppFilePreview = await this.service.readFilePreview(relativePath);
     if (requestGeneration !== this.generation) {
+      if (preview.image !== null) {
+        try {
+          await preview.image.release();
+        } catch (err) {
+          console.warn(`释放过期预览图片失败: ${String(err)}`);
+        }
+      }
       return;
     }
     this.currentPreview = preview;

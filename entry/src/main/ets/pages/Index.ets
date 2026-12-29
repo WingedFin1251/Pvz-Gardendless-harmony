@@ -13,6 +13,7 @@ import { BusinessError } from '@kit.BasicServicesKit'; // 确保已导入
 import { GpNextBridge } from '../services/gpnext/GpNextBridge';
 import { GPNEXT_SHIM } from '../common/GpNextShim';
 import { CONTROL_MODE_TOUCH } from '../common/ControlMode';
+import { DEFAULT_SCREEN_MODE } from '../common/ScreenMode';
 import { SettingsPanel } from '../components/settings/SettingsPanel';
 import { StatusToast } from '../components/StatusToast';
 import { GpFloatingButton } from '../components/GpFloatingButton';
@@ -120,8 +121,9 @@ struct CocosJSApp {
   @State containerW: number = 0;
   @State containerH: number = 0;
 
-  // true：Web 铺满整屏；false：约束在 3:2 ~ 17:9，超出部分留黑边
-  @State isFillScreen: boolean = false;
+  // 画面模式：raw 不处理 / fit 留边（3:2 ~ 19:10）/ stretch 强制拉伸铺满
+  @State screenMode: string = DEFAULT_SCREEN_MODE;
+  @State private renderResolution: string = '100';
   @State private pcStartFullscreen: boolean = false;
   @State private showPcFullscreenOption: boolean = false;
   // 当前生效的操控方式：touch（触摸为主）/ mouse（鼠标为主），面板切换会立即重启负载
@@ -135,7 +137,8 @@ struct CocosJSApp {
   @State private settingsOverlayMounted: boolean = false;
   @State currentRefresh: number = 0;
   @State supportedRefresh: number[] = [];
-  @State engineFrameRate: string = '读取中…';   // GP-Next 的帧率设置值
+  @State engineFrameRate: string = '读取中…';   // 引擎实际帧率上限（cc.game.frameRate）
+  @State inGameFrameRate: string = '—';          // 游戏内「最大帧率」设置
   @State engineFpsMeasured: string = '—';        // 实测帧率（director 帧数采样）
   @State frameSchedulerOn: boolean = false;      // GP-Next「实验帧率调度」是否开启（平板上会明显卡顿）
   @State schedulerFrameRate: string = '已关闭';   // 实验性页的帧率（仅在调度开启时有意义）
@@ -176,7 +179,8 @@ struct CocosJSApp {
         if (state.shellSettingsOpen) {
           this.settingsOverlayMounted = true;
         }
-        this.isFillScreen = state.isFillScreen;
+        this.screenMode = state.screenMode;
+        this.renderResolution = state.renderResolution;
         this.pcStartFullscreen = state.pcStartFullscreen;
         this.showPcFullscreenOption = state.showPcFullscreenOption;
         this.controlMode = state.controlMode;
@@ -184,6 +188,7 @@ struct CocosJSApp {
         this.currentRefresh = state.currentRefresh;
         this.supportedRefresh = state.supportedRefresh;
         this.engineFrameRate = state.engineFrameRate;
+        this.inGameFrameRate = state.inGameFrameRate;
         this.engineFpsMeasured = state.engineFpsMeasured;
         this.frameSchedulerOn = state.frameSchedulerOn;
         this.schedulerFrameRate = state.schedulerFrameRate;
@@ -548,7 +553,8 @@ struct CocosJSApp {
       SettingsPanel({
         visible: this.shellSettingsOpen,
         onExited: () => { this.settingsOverlayMounted = false; },
-        isFillScreen: this.isFillScreen,
+        screenMode: this.screenMode,
+        renderResolution: this.renderResolution,
         pcStartFullscreen: this.pcStartFullscreen,
         showPcFullscreenOption: this.showPcFullscreenOption,
         controlMode: this.controlMode,
@@ -560,6 +566,7 @@ struct CocosJSApp {
         refreshStateTone: this.refreshStateTone(),
         supportedText: this.supportedRefreshText(),
         engineFrameRate: this.engineFrameRate,
+        inGameFrameRate: this.inGameFrameRate,
         engineFpsMeasured: this.engineFpsMeasured,
         schedulerFrameRate: this.schedulerFrameRate,
         frameSchedulerOn: this.frameSchedulerOn,
@@ -581,7 +588,8 @@ struct CocosJSApp {
         aboutBundleName: this.aboutBundleName,
         aboutDataRoot: this.aboutDataRoot,
         onClose: () => { this.settingsController?.closeShellSettings(); },
-        onToggleFill: () => { this.settingsController?.toggleFillScreen(); },
+        onPickScreenMode: (value: string) => { this.settingsController?.setScreenMode(value); },
+        onPickRenderResolution: (value: string) => { this.settingsController?.setRenderResolution(value); },
         onTogglePcStartFullscreen: () => { this.settingsController?.togglePcStartFullscreen(); },
         onPickControlMode: (value: string) => { this.settingsController?.setControlMode(value); },
         onPickRefresh: (value: string) => { this.settingsController?.setExpectedRefresh(value); },
@@ -626,7 +634,7 @@ struct CocosJSApp {
         GameWebView({
           controller: this.webSession?.getController(),
           script: this.injectedScript,
-          isFillScreen: this.isFillScreen,
+          screenMode: this.screenMode,
           containerW: this.containerW,
           containerH: this.containerH,
           onControllerAttachedEvent: () => {

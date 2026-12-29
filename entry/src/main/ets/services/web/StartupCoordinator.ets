@@ -64,6 +64,8 @@ export class StartupCoordinator {
   private readonly gpNextBridge: GpNextBridge;
   /** 启动前暂存的待应用导入数据（非空时内联进 document-start 脚本） */
   private pendingImportJson: string = '';
+  /** 注入脚本是否已首次组装并交给页面（运行中切换操控模式时需据此重建脚本）。 */
+  private webStarted: boolean = false;
 
   constructor(deps: StartupCoordinatorDeps, hooks: StartupHooks) {
     this.deps = deps;
@@ -108,12 +110,19 @@ export class StartupCoordinator {
       },
       applyControlMode: (mode: string): void => {
         this.webSession.setControlMode(mode);
+        // 运行中切换模式：按新模式重建注入脚本（按钮闸门标志随之更新），随后 refreshWeb 才会生效。
+        if (this.webStarted) {
+          this.rebuildInjectedScript(this.settingsController.getRenderResolution(), mode);
+        }
       },
       applyPcStartFullscreen: (enabled: boolean): void => {
         hooks.applyPcStartFullscreen(enabled);
       },
       refreshWeb: (): void => {
         this.webSession.refresh();
+      },
+      reloadWebWithRenderResolution: (value: string): void => {
+        this.reloadWebWithRenderResolution(value);
       }
     });
 
@@ -143,6 +152,34 @@ export class StartupCoordinator {
       settingsController: this.settingsController,
       gpNextBridge: this.gpNextBridge
     };
+  }
+
+  /** 设置面板切换渲染分辨率后重建注入脚本并重载页面，让 Cocos 重新创建画布。 */
+  private reloadWebWithRenderResolution(value: string): void {
+    try {
+      const bundle: StartupScriptBundle = buildStartupInjectedScript(
+        this.deps.context, '', value, this.settingsController.getControlMode());
+      this.hooks.applyInjectedScript(bundle.baseScript, bundle.injectedScript);
+      setTimeout((): void => {
+        this.webSession.refresh();
+      }, 50);
+    } catch (err) {
+      const error = err as BusinessError;
+      console.error(`重建渲染分辨率注入脚本失败: code=${error.code}, message=${error.message}`);
+      this.hooks.notify('切换渲染分辨率失败，请重启应用后重试', 4000);
+    }
+  }
+
+  /** 用给定渲染分辨率与操控模式重建注入脚本；失败只记日志（调用方决定随后的刷新/提示）。 */
+  private rebuildInjectedScript(renderResolution: string, controlMode: string): void {
+    try {
+      const bundle: StartupScriptBundle = buildStartupInjectedScript(
+        this.deps.context, '', renderResolution, controlMode);
+      this.hooks.applyInjectedScript(bundle.baseScript, bundle.injectedScript);
+    } catch (err) {
+      const error = err as BusinessError;
+      console.error(`重建注入脚本失败: code=${error.code}, message=${error.message}`);
+    }
   }
 
   /**
@@ -185,8 +222,11 @@ export class StartupCoordinator {
     // 注入脚本组装（shim → storage → perf → touch → 待应用导入数据）与负载自检都在服务里。
     // 读文件失败也要放行（用初值=仅 shim），否则页面永远停在加载态。
     try {
-      const bundle: StartupScriptBundle = buildStartupInjectedScript(context, this.pendingImportJson);
+      const bundle: StartupScriptBundle = buildStartupInjectedScript(
+        context, this.pendingImportJson, this.settingsController.getRenderResolution(),
+        this.settingsController.getControlMode());
       this.hooks.applyInjectedScript(bundle.baseScript, bundle.injectedScript);
+      this.webStarted = true;
     } catch (err) {
       const error = err as BusinessError;
       console.error(`组装注入脚本失败: code=${error.code}, message=${error.message}`);

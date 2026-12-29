@@ -130,7 +130,7 @@ export struct SettingsControlSection {
               '触摸为主',
               '手机 / 平板',
               '从卡槽拖到格子，松手自动种植',
-              '双指轻点右键、双指滚动；适合触屏操作'
+              '单指可滚动设置列表；双指轻点右键或滚动'
             )
           }
           .layoutWeight(1)
@@ -155,7 +155,7 @@ export struct SettingsControlSection {
             '触摸为主',
             '手机 / 平板',
             '从卡槽拖到格子，松手自动种植',
-            '双指轻点右键、双指滚动；适合触屏操作'
+            '单指可滚动设置列表；双指轻点右键或滚动'
           )
           this.controlOption(
             CONTROL_MODE_MOUSE,

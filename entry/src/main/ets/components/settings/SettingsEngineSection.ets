@@ -6,6 +6,7 @@ import {
 @Component
 export struct SettingsEngineSection {
   @Prop engineFrameRate: string = '—';
+  @Prop inGameFrameRate: string = '—';
   @Prop engineFpsMeasured: string = '—';
   @Prop schedulerFrameRate: string = '已关闭';
   @Prop frameSchedulerOn: boolean = false;
@@ -112,7 +113,7 @@ export struct SettingsEngineSection {
   build() {
     Column() {
       Row() {
-        this.engineStat(0, '帧率上限')
+        this.engineStat(0, '引擎上限')
         Divider()
           .vertical(true)
           .strokeWidth(1)
@@ -153,11 +154,18 @@ export struct SettingsEngineSection {
       .alignItems(VerticalAlign.Center)
       .margin({ top: this.isCompact ? 9 : 11 })
 
-      Text('实测来自引擎循环，可能高于屏幕刷新率；是否生效以“实测帧数”为准。')
+      Text('“引擎上限”读取引擎实际值 cc.game.frameRate，实测帧数来自引擎循环。')
         .fontSize(this.bodyFontSize())
         .fontColor($r('app.color.panel_text_secondary'))
         .lineHeight(this.isCompact ? 18 : 20)
         .margin({ top: 9 })
+
+      Text('游戏内「最大帧率」：' + this.inGameFrameRate
+        + '。GP-Next 没有单独的普通帧率设置（仅「实验帧率调度」开启时使用实验帧率）；游戏内设置会直接改写引擎上限，「设为不限」会同步修改它。')
+        .fontSize(this.bodyFontSize())
+        .fontColor($r('app.color.panel_text_secondary'))
+        .lineHeight(this.isCompact ? 18 : 20)
+        .margin({ top: 4 })
 
       if (this.frameSchedulerOn) {
         Column({ space: 6 }) {

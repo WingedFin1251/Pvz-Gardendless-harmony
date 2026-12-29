@@ -30,7 +30,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `SettingsScreenSection.ets` | 画面模式：铺满 / 留边。 |
+| `SettingsScreenSection.ets` | 画面模式：不处理 / 留边 / 强制拉伸。 |
 | `SettingsControlSection.ets` | 操控方式：触摸为主 / 鼠标为主，切换即保存并重启当前游戏负载。 |
 | `SettingsRefreshSection.ets` | 期望刷新率档位、系统支持情况与当前状态。 |
 | `SettingsEngineSection.ets` | GP-Next 引擎帧率读数、重新读取、不限帧率、实验调度提示与关闭操作入口。 |
@@ -97,7 +97,7 @@
 | 文件 | 职责 |
 |---|---|
 | `PreferenceStore.ets` | 网页侧存档键的自动镜像与落盘：挂接 Preferences，按白名单/前缀策略延迟 flush，页面隐藏前强制刷出。 |
-| `ShellPrefs.ets` | 壳层自己的偏好键与默认值：铺满画面、期望刷新率、操控方式、首次提示标记；并定义首次启动操控模式默认规则。 |
+| `ShellPrefs.ets` | 壳层自己的偏好键与默认值：画面模式（不处理 / 留边 / 强制拉伸）、期望刷新率、操控方式、首次提示标记；并定义首次启动操控模式默认规则。 |
 | `StorageBackup.ets` | A6 全量 localStorage 导出/导入的文件格式、校验、分片导入暂存与自动备份。 |
 | `BackupActions.ets` | 导出/导入的交互编排：busy 状态、提示文案、结果通知与异常处理。 |
 

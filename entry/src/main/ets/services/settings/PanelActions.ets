@@ -16,24 +16,50 @@
 
 /** 面板需要的引擎侧读数 */
 export interface PanelEngineReadout {
-  /** 当前生效的帧率上限：`'不限'` / `'60 fps'` / `'未知'` */
-  frameRateLabel: string;
+  /** 引擎当前实际生效的上限（读取 cc.game.frameRate）：`'不限'` / `'60 fps'` / `'未知'` */
+  actualFrameRateLabel: string;
+  /** 游戏内「最大帧率」设置（24/30/60/不限制）：`'不限'` / `'60 fps'` / `'未知'` */
+  inGameFrameRateLabel: string;
   /** 「实验帧率调度」是否开启（平板上开着会明显卡顿） */
   schedulerOn: boolean;
   /** 实验调度的帧率标签（未开启时为 `'已关闭'`） */
   schedulerFrameRateLabel: string;
 }
 
-/** 读「帧率上限」的 JS：两个字段互不相干，实验调度开启时以实验值优先；-1 = 读不到 */
-const JS_READ_FRAME_RATE: string = `(function(){
+/**
+ * 读引擎当前实际生效的帧率上限（cc.game.frameRate）。
+ * 游戏内「最大帧率」= 不限制时会把引擎设为 Infinity；统一归为 'unlimited'。
+ */
+const JS_READ_ACTUAL_FRAME_RATE: string = `(function(){
   try {
-    var s = JSON.parse(localStorage.getItem('gp-next-settings') || '{}') || {};
-    var ex = s.experimental || {};
-    var v = (ex.frameScheduler === true) ? ex.frameRate : s.frameRate;
-    if (v === undefined || v === null || v === '') { return -1; }
+    if (!window.cc || !cc.game) { return 'unknown'; }
+    var v = cc.game.frameRate;
+    if (v === Infinity) { return 'unlimited'; }
     var n = Number(v);
-    return isNaN(n) ? -1 : n;
-  } catch (e) { return -1; }
+    if (!isFinite(n)) { return 'unknown'; }
+    if (n <= 0 || n >= 999) { return 'unlimited'; }
+    return String(Math.round(n));
+  } catch (e) { return 'unknown'; }
+})()`;
+
+/**
+ * 读游戏内设置「最大帧率」的存档值（PvZ2_Settings.AnimationFrameRate）。
+ * 枚举：0（或缺失）= 不限制、1 = 24、2 = 30、3 = 60，对应游戏内 SettingWindow 的 frameRate getter。
+ */
+const JS_READ_INGAME_FRAME_RATE: string = `(function(){
+  try {
+    var raw = localStorage.getItem('PvZ2_Settings');
+    if (!raw) { return 'unknown'; }
+    var s = JSON.parse(raw) || {};
+    var v = (s.AnimationFrameRate === undefined || s.AnimationFrameRate === null)
+      ? 0 : Number(s.AnimationFrameRate);
+    if (!isFinite(v)) { return 'unknown'; }
+    if (v === 0) { return 'unlimited'; }
+    if (v === 1) { return '24'; }
+    if (v === 2) { return '30'; }
+    if (v === 3) { return '60'; }
+    return 'unknown';
+  } catch (e) { return 'unknown'; }
 })()`;
 
 /** 读「实验帧率调度」的 JS：-2 = 调度关闭；>=0 = 实验性帧率 */
@@ -72,6 +98,9 @@ const JS_IS_SCHEDULER_ON: string = `(function(){
  *   1) 向引擎请求不限（GP-Next 暴露的 mod API，安全老路径，不涉及实验调度器）
  *   2) 同时把存档值写成字符串 '0' —— 上游性能页对 '0' 有特判（显示"不限"），
  *      否则它会拿存档里的旧数字（如 60）当"目标FPS"，看着像被限住
+ *   3) 同步游戏内「最大帧率」= 不限制（PvZ2_Settings.AnimationFrameRate = 0）。
+ *      游戏启动时 SettingWindow.onLoad 会再执行一次 game.frameRate = 游戏内设置；
+ *      不写这一项的话，重启后会被原来的 24/30/60 覆盖。
  */
 const JS_FORCE_UNLIMITED: string = `(function(){
   try {
@@ -86,6 +115,31 @@ const JS_FORCE_UNLIMITED: string = `(function(){
       localStorage.setItem('gp-next-settings', JSON.stringify(s));
       ok = 1;
     } catch (e2) { }
+    try {
+      var ps = JSON.parse(localStorage.getItem('PvZ2_Settings') || '{}') || {};
+      ps.AnimationFrameRate = 0;
+      localStorage.setItem('PvZ2_Settings', JSON.stringify(ps));
+      ok = 1;
+    } catch (e3) { }
+    try {
+      var cc = window.cc || window.__cc;
+      var cls = (cc && cc.js && cc.js.getClassByName) ? cc.js.getClassByName('SettingWindow') : null;
+      if (cls) {
+        cls.animationFrameRate = 0;
+        var sc = (cc.director && cc.director.getScene) ? cc.director.getScene() : null;
+        var insts = (sc && sc.getComponentsInChildren) ? (sc.getComponentsInChildren(cls) || []) : [];
+        var synced = false;
+        for (var i = 0; i < insts.length; i++) {
+          if (insts[i] && typeof insts[i].readAnimationFrameRate === 'function') {
+            insts[i].readAnimationFrameRate();
+            synced = true;
+          }
+        }
+        if (!synced && cc.game && typeof cc.game.setFrameRate === 'function') {
+          cc.game.setFrameRate(999);
+        }
+      }
+    } catch (e4) { }
     return ok;
   } catch (e) { return -1; }
 })()`;
@@ -117,6 +171,25 @@ function toNumber(rawValue: string): number {
   return Number.isFinite(parsed) ? parsed : NaN;
 }
 
+/**
+ * runJavaScript 会把字符串结果再包一层 JSON 引号（如 '"unlimited"'）。
+ * 读取字符串型 JS 结果时先剥掉这层引号，再按普通字符串比较。
+ */
+function unwrapJsString(rawValue: string): string {
+  let text: string = (rawValue === undefined || rawValue === null) ? '' : String(rawValue);
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try {
+      const parsed: string = JSON.parse(text) as string;
+      if (typeof parsed === 'string') {
+        text = parsed;
+      }
+    } catch (err) {
+      // 不是被 JSON 包了一层的字符串，按原样使用
+    }
+  }
+  return text.trim();
+}
+
 /** 帧率数值 → 面板标签 */
 function frameRateText(value: number): string | undefined {
   if (!Number.isFinite(value) || value < 0) {
@@ -125,11 +198,26 @@ function frameRateText(value: number): string | undefined {
   return (value === 0 || value === 999) ? '不限' : value + ' fps';
 }
 
+/** 实际/游戏内帧率读取值 → 面板标签 */
+function actualFrameRateText(rawValue: string): string {
+  const value: string = String(rawValue).trim();
+  if (value === 'unlimited') {
+    return '不限';
+  }
+  if (value === 'unknown' || value.length === 0) {
+    return '未知';
+  }
+  const parsed: number = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed + ' fps' : '未知';
+}
+
 export class PanelActions {
-  /** 读取「帧率上限」与「实验帧率调度」状态（面板打开时、点「↻」时调用） */
+  /** 读取引擎实际帧率上限、游戏内「最大帧率」与「实验帧率调度」状态（面板打开时、点「↻」时调用） */
   static async readEngineReadout(runJs: (script: string) => Promise<string>): Promise<PanelEngineReadout> {
-    const rawFrameRate = await runJs(JS_READ_FRAME_RATE);
-    const frameRateLabel = frameRateText(toNumber(rawFrameRate)) ?? '未知';
+    const actualFrameRateLabel: string =
+      actualFrameRateText(unwrapJsString(await runJs(JS_READ_ACTUAL_FRAME_RATE)));
+    const inGameFrameRateLabel: string =
+      actualFrameRateText(unwrapJsString(await runJs(JS_READ_INGAME_FRAME_RATE)));
 
     const rawScheduler = await runJs(JS_READ_SCHEDULER);
     const schedulerValue = toNumber(rawScheduler);
@@ -139,7 +227,8 @@ export class PanelActions {
       : '已关闭';
 
     return {
-      frameRateLabel: frameRateLabel,
+      actualFrameRateLabel: actualFrameRateLabel,
+      inGameFrameRateLabel: inGameFrameRateLabel,
       schedulerOn: schedulerOn,
       schedulerFrameRateLabel: schedulerFrameRateLabel
     };

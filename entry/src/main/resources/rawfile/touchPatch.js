@@ -205,9 +205,12 @@ var _lastX = 0, _lastY = 0, _lastYScroll = null;
 // 因此低帧率下按固定 16ms 延迟发 mouseup 会被吞掉：轻点卡槽即将松手时尤其明显，
 // 表现为“卡顿/僵尸多的时候种不下去，必须按久一点”。
 //
-// 这里对左键 down/up 做 FIFO 队列 + 帧感知闸门：
-//   · 任意两个按钮事件之间至少经过 BUTTON_GAP_FRAMES 个 rAF 回调（保证跨过游戏两帧冷却）
-//     且不少于 BUTTON_GAP_MS 实际时间；
+// 这里对左键 down/up 做 FIFO 队列 + 闸门，但闸门强度取决于所加载的主脚本：
+//   · 鼠标模式（原版 index.js，冷却 2）——任意两个按钮事件之间至少经过
+//     BUTTON_GAP_FRAMES 个 rAF 回调（保证跨过游戏两帧冷却）且不少于 BUTTON_GAP_MS 实际时间；
+//   · 触摸模式（index.touch.js 把冷却清零，壳层注入 __pvzGameClickCooldownDisabled=true）
+//     ——不再需要跨帧闸门，零帧/零毫秒立即派发。否则低帧率下连点会把按钮事件排队到触摸结束后
+//     数秒（实测 30fps 时停止点击后仍继续发 mouseup 约 4s），既延迟输入又拉长低帧期。
 //   · 条件满足时正常松手立即发 mouseup，不再无条件等 16ms；
 //   · 极短点击（<16ms）在 touchend 补发 down，再按闸门等待 up；
 //   · 下一跳 touchstart 到来时，上一枚 up 不提前冲刷；新 down 排在后面等待；
@@ -215,8 +218,9 @@ var _lastX = 0, _lastY = 0, _lastYScroll = null;
 //     跨手势若队列里还有上一枚按钮事件，新起点 move 作为队列屏障排在旧事件之后，防止 up 前挪光标。
 //   · 取消/失焦/切后台属于无效点击：down 尚未真正发出则静默作废；已发出则立即补 up 清理按下态。
 //   · 双指滚轮（wheel）不排队，但发出后会重置按钮闸门起点（onMouseScroll 会把冷却设为 1）。
-var BUTTON_GAP_FRAMES = 3;
-var BUTTON_GAP_MS = 40;
+var CLICK_COOLDOWN_DISABLED = window.__pvzGameClickCooldownDisabled === true;
+var BUTTON_GAP_FRAMES = CLICK_COOLDOWN_DISABLED ? 0 : 3;
+var BUTTON_GAP_MS = CLICK_COOLDOWN_DISABLED ? 0 : 40;
 
 var _lastTouch = null;       // 最近一次触摸对象（用于补发事件时的坐标）
 // 本次手势的"归属"：touchstart 时判定一次，之后 move/end 都只看它，不再逐事件判 target。
@@ -321,7 +325,7 @@ function pumpInputQueue() {
         } catch (e) {
             console.error('[TouchPatch] 派发 ' + item.type + ' 失败: ' + (e && e.message ? e.message : String(e)));
         }
-        // 从这一刻开始为下一枚按钮事件累计帧数；队列为空也继续计满 3 帧再停。
+// 从这一刻开始为下一枚按钮事件累计帧数；队列为空也继续计满闸门帧数再停。
         scheduleButtonPump();
     }
     if (_buttonGateFrames < BUTTON_GAP_FRAMES) {

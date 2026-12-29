@@ -15,10 +15,38 @@
     var FRAME_RATE_CAP = 0;
     var RENDER_SCALE = 0;
     var DISABLE_MSAA = false;
+    // 由壳层设置注入（1 / 0.75 / 0.5）。
+    // Cocos 会把 devicePixelRatio 钳到 2×。Loader 的做法是真实 DPR 直接乘档位：
+    // 真实 DPR 3.25 时 100% 有效值 2×（被钳）、50% = 1.625×；若先钳到 2× 再乘 0.5
+    // 只剩 1.0×，会比 Loader 糊很多。这里以 Loader 的 50% 为低档基准、100%（2×）为高档基准，
+    // 75% 取两者中点，既对齐 Loader 又保证 75% 确实有效。
+    var hostRenderScale = (typeof window.__pvzRenderScale === 'number' && window.__pvzRenderScale > 0)
+        ? window.__pvzRenderScale : 1;
 
     // 1) 渲染分辨率 / MSAA：必须在引擎创建 canvas 与 WebGL 上下文之前生效
     try {
-        if (RENDER_SCALE > 0) {
+        if (hostRenderScale > 0 && hostRenderScale < 1) {
+            var realDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+            var capturedDpr = Number(window.devicePixelRatio) || 1;
+            var readRealDpr = function () {
+                if (realDpr && typeof realDpr.get === 'function') {
+                    return realDpr.get.call(window);
+                }
+                return capturedDpr;
+            };
+            var renderDpr = function () {
+                var capped = Math.min(readRealDpr(), 2);
+                if (hostRenderScale >= 1) { return capped; }
+                var low = Math.min(readRealDpr() * 0.5, capped);
+                var progress = (1 - hostRenderScale) / 0.5;
+                return capped - (capped - low) * progress;
+            };
+            Object.defineProperty(window, 'devicePixelRatio', {
+                configurable: true,
+                enumerable: realDpr ? realDpr.enumerable : true,
+                get: renderDpr
+            });
+        } else if (RENDER_SCALE > 0) {
             Object.defineProperty(window, 'devicePixelRatio', {
                 configurable: true,
                 get: function () { return RENDER_SCALE; }
@@ -66,7 +94,6 @@
 //   ① 根因上游修一行即可：赋值前比较字符串是否变化（并在 active 未变时不重复赋值）；
 //   ② GP-Next 设置里把「血条显示」的植物/僵尸/墓碑三项全关，该定时器会自行空转，效果比降频更彻底；
 //   ③ 识别方式是注册栈里匹配 'hp-overlay-'，负载更新后若模块改名会失效（失效时行为不变，安全）。
-// 详见内部记录 .clean-staging/gpnext-diag/PAYLOAD-PERF-FINDINGS.md（按用户要求未入库）。
 (function () {
     var HP_OVERLAY_INTERVAL_MULTIPLIER = 0;
     if (HP_OVERLAY_INTERVAL_MULTIPLIER <= 1) { return; }   // 关闭时不安装钩子，零行为变化

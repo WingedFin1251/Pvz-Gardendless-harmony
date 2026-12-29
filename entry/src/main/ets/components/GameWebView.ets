@@ -1,5 +1,8 @@
 import { webview } from '@kit.ArkWeb';
 import { computeAspectLayout } from '../common/AspectRatio';
+import {
+  DEFAULT_SCREEN_MODE, normalizeScreenMode, SCREEN_MODE_RAW, SCREEN_MODE_STRETCH
+} from '../common/ScreenMode';
 
 /**
  * ArkUI 的 Web 适配层：只挂载 Web 组件、计算画面比例，并把 ArkWeb 事件转发给页面/WebSession。
@@ -9,7 +12,7 @@ import { computeAspectLayout } from '../common/AspectRatio';
 export struct GameWebView {
   controller?: webview.WebviewController;
   @Prop script: string = '';
-  @Prop isFillScreen: boolean = false;
+  @Prop screenMode: string = DEFAULT_SCREEN_MODE;
   @Prop containerW: number = 0;
   @Prop containerH: number = 0;
 
@@ -27,11 +30,22 @@ export struct GameWebView {
     (kind: string, message: string, defaultValue: string, reply: (ok: boolean, text: string) => void) => { };
 
   private webLayout(): WebLayout {
-    if (this.containerW <= 0 || this.containerH <= 0 || this.isFillScreen) {
-      return { width: '100%', height: '100%', x: 0, y: 0 };
+    const mode: string = normalizeScreenMode(this.screenMode);
+    if (this.containerW <= 0 || this.containerH <= 0 || mode === SCREEN_MODE_RAW) {
+      return { width: '100%', height: '100%', x: 0, y: 0, scaleX: 1, scaleY: 1 };
     }
     const layout = computeAspectLayout(this.containerW, this.containerH);
-    return { width: layout.width, height: layout.height, x: layout.x, y: layout.y };
+    if (mode === SCREEN_MODE_STRETCH && layout.width > 0 && layout.height > 0) {
+      // 先按留边后的视口尺寸渲染，再从左上角非等比放大到容器大小（可能变形）。
+      return {
+        width: layout.width, height: layout.height, x: 0, y: 0,
+        scaleX: this.containerW / layout.width,
+        scaleY: this.containerH / layout.height
+      };
+    }
+    return {
+      width: layout.width, height: layout.height, x: layout.x, y: layout.y, scaleX: 1, scaleY: 1
+    };
   }
 
   build() {
@@ -42,7 +56,14 @@ export struct GameWebView {
     })
       .width(this.webLayout().width)
       .height(this.webLayout().height)
-      .position({ x: this.webLayout().x, y: this.webLayout().y })   // 比例留边时居中，四周黑边由根 Stack 提供
+      // 留边时居中（四周黑边由根 Stack 提供）；强制拉伸时从左上角非等比放大铺满
+      .position({ x: this.webLayout().x, y: this.webLayout().y })
+      .scale({
+        x: this.webLayout().scaleX,
+        y: this.webLayout().scaleY,
+        centerX: 0,
+        centerY: 0
+      })
       .backgroundColor(Color.Black)
       .javaScriptAccess(true)
       .domStorageAccess(true)
@@ -134,4 +155,6 @@ interface WebLayout {
   height: Length;
   x: number;
   y: number;
+  scaleX: number;
+  scaleY: number;
 }

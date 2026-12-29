@@ -1,8 +1,11 @@
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { PanelActions } from './PanelActions';
 import { RefreshVote, readDisplayInfo } from '../performance/RefreshVote';
-import { DEFAULT_EXPECTED_REFRESH, ShellPrefs } from '../storage/ShellPrefs';
+import {
+  DEFAULT_EXPECTED_REFRESH, DEFAULT_RENDER_RESOLUTION, normalizeRenderResolution, ShellPrefs
+} from '../storage/ShellPrefs';
 import { CONTROL_MODE_TOUCH, controlModeLabel, normalizeControlMode } from '../../common/ControlMode';
+import { DEFAULT_SCREEN_MODE, normalizeScreenMode, screenModeLabel } from '../../common/ScreenMode';
 
 // 期望帧率投票开关与默认范围（原先在 Index.ets）。
 // 背景：鸿蒙的控帧系统收集应用的“期望绘制帧率”参与整机刷新率决策；这属于偏好声明，不是锁帧。
@@ -14,7 +17,7 @@ const HIGH_REFRESH_MIN: number = 60;
 /** 壳层设置面板所需的状态快照；由控制器推送给页面里的 @State 镜像。 */
 export interface ShellSettingsState {
   shellSettingsOpen: boolean;
-  isFillScreen: boolean;
+  screenMode: string;
   pcStartFullscreen: boolean;
   showPcFullscreenOption: boolean;
   controlMode: string;
@@ -22,9 +25,11 @@ export interface ShellSettingsState {
   currentRefresh: number;
   supportedRefresh: number[];
   engineFrameRate: string;
+  inGameFrameRate: string;
   engineFpsMeasured: string;
   frameSchedulerOn: boolean;
   schedulerFrameRate: string;
+  renderResolution: string;
 }
 
 export interface ShellSettingsHost {
@@ -34,6 +39,7 @@ export interface ShellSettingsHost {
   applyControlMode: (mode: string) => void;
   applyPcStartFullscreen: (enabled: boolean) => void;
   refreshWeb: () => void;
+  reloadWebWithRenderResolution: (value: string) => void;
 }
 
 /**
@@ -47,7 +53,7 @@ export class ShellSettingsController {
   private readonly refreshVote: RefreshVote = new RefreshVote();
 
   private shellSettingsOpen: boolean = false;
-  private isFillScreen: boolean = false;
+  private screenMode: string = DEFAULT_SCREEN_MODE;
   private pcStartFullscreen: boolean = false;
   private showPcFullscreenOption: boolean = false;
   private controlMode: string = CONTROL_MODE_TOUCH;
@@ -55,9 +61,11 @@ export class ShellSettingsController {
   private currentRefresh: number = 0;
   private supportedRefresh: number[] = [];
   private engineFrameRate: string = '读取中…';
+  private inGameFrameRate: string = '—';
   private engineFpsMeasured: string = '—';
   private frameSchedulerOn: boolean = false;
   private schedulerFrameRate: string = '已关闭';
+  private renderResolution: string = DEFAULT_RENDER_RESOLUTION;
   private schedulerWarned: boolean = false;
   private refreshPollTimer?: number;
 
@@ -74,17 +82,19 @@ export class ShellSettingsController {
   private snapshot(): ShellSettingsState {
     return {
       shellSettingsOpen: this.shellSettingsOpen,
-      isFillScreen: this.isFillScreen,
+      screenMode: this.screenMode,
       pcStartFullscreen: this.pcStartFullscreen,
       showPcFullscreenOption: this.showPcFullscreenOption,
       controlMode: this.controlMode,
       expectedRefresh: this.expectedRefresh,
       currentRefresh: this.currentRefresh,
       supportedRefresh: this.supportedRefresh.slice(),
-      engineFrameRate: this.engineFrameRate,
+    engineFrameRate: this.engineFrameRate,
+    inGameFrameRate: this.inGameFrameRate,
       engineFpsMeasured: this.engineFpsMeasured,
       frameSchedulerOn: this.frameSchedulerOn,
-      schedulerFrameRate: this.schedulerFrameRate
+      schedulerFrameRate: this.schedulerFrameRate,
+      renderResolution: this.renderResolution
     };
   }
 
@@ -104,16 +114,18 @@ export class ShellSettingsController {
     return true;
   }
 
-  /** 启动恢复：壳层自己的“铺满画面 / 期望刷新率”偏好（Preferences 由页面 attach 后调用）。 */
+  /** 启动恢复：壳层自己的“画面模式 / 期望刷新率”偏好（Preferences 由页面 attach 后调用）。 */
   async restorePreferences(): Promise<void> {
-    const fill: boolean = await this.shellPrefs.loadFillScreen();
+    const screenMode: string = await this.shellPrefs.loadScreenMode();
     const pcFullscreen: boolean = await this.shellPrefs.loadPcStartFullscreen();
     const expected: string = await this.shellPrefs.loadExpectedRefresh();
     const mode: string = await this.shellPrefs.loadControlMode();
-    this.isFillScreen = fill;
+    const renderResolution: string = await this.shellPrefs.loadRenderResolution();
+    this.screenMode = normalizeScreenMode(screenMode);
     this.pcStartFullscreen = pcFullscreen;
     this.expectedRefresh = expected;
     this.controlMode = normalizeControlMode(mode);
+    this.renderResolution = renderResolution;
     this.host.applyControlMode(this.controlMode);
     console.info(`[shell] 操控方式: ${controlModeLabel(this.controlMode)}`);
     this.emit();
@@ -122,6 +134,11 @@ export class ShellSettingsController {
   /** 当前生效的操控方式；启动闸门打开前由 StartupCoordinator 同步给负载路由。 */
   getControlMode(): string {
     return this.controlMode;
+  }
+
+  /** 当前渲染分辨率百分比；启动时在拼注入脚本之前读取。 */
+  getRenderResolution(): string {
+    return this.renderResolution;
   }
 
   /** 读取当前/可用屏幕刷新率（只读，仅用于面板显示）。 */
@@ -188,7 +205,7 @@ export class ShellSettingsController {
   openShellSettings(): void {
     console.info('[shell] 打开壳层设置面板');
     this.refreshDisplayInfo();
-    this.readEngineFrameRate();   // 只读展示：GP-Next 的「帧率」设置
+    this.readEngineFrameRate();   // 只读展示：引擎实际上限 + GP-Next/游戏内两个来源
     this.measureEngineFps();      // 实测一次（约 1 秒后出结果）
     this.shellSettingsOpen = true;
     this.emit();
@@ -247,19 +264,21 @@ export class ShellSettingsController {
     await this.shellPrefs.saveControlMode(value);
   }
 
-  /** 读取「帧率上限」与「实验帧率调度」状态（打开面板时、点「↻」时调用）。 */
+  /** 读取引擎实际帧率上限、游戏内「最大帧率」与「实验帧率调度」状态（打开面板时、点「↻」时调用）。 */
   async readEngineFrameRate(): Promise<void> {
     try {
-      const readout = await PanelActions.readEngineReadout(
-        (script: string) => this.host.runJs(script));
-      this.engineFrameRate = readout.frameRateLabel;
+    const readout = await PanelActions.readEngineReadout(
+      (script: string) => this.host.runJs(script));
+    this.engineFrameRate = readout.actualFrameRateLabel;
+    this.inGameFrameRate = readout.inGameFrameRateLabel;
       this.frameSchedulerOn = readout.schedulerOn;
       this.schedulerFrameRate = readout.schedulerFrameRateLabel;
       this.emit();
     } catch (err) {
       const error = err as BusinessError;
-      console.error(`读取 GP-Next 帧率失败: code=${error.code}, message=${error.message}`);
+      console.error(`读取引擎帧率失败: code=${error.code}, message=${error.message}`);
       this.engineFrameRate = '未知';
+      this.inGameFrameRate = '未知';
       this.emit();
     }
   }
@@ -312,7 +331,7 @@ export class ShellSettingsController {
       const ok = await PanelActions.forceUnlimited(
         (script: string) => this.host.runJs(script));
       if (ok) {
-        this.host.notify('已把引擎上限与存档都设为「不限」（看下面"实测"确认）', 4500);
+      this.host.notify('已把引擎上限、GP-Next 与游戏内「最大帧率」都设为「不限」', 4500);
       } else {
         this.host.notify('此负载未暴露 setFrameRate，请用游戏内扳手页面设置', 4000);
       }
@@ -348,12 +367,16 @@ export class ShellSettingsController {
     }
   }
 
-  /** 切换 铺满 / 按比例留边，并持久化（面板里触发）。 */
-  async toggleFillScreen(): Promise<void> {
-    this.isFillScreen = !this.isFillScreen;
+  /** 切换 不处理 / 留边 / 强制拉伸，并持久化（面板里触发）。 */
+  async setScreenMode(value: string): Promise<void> {
+    const next: string = normalizeScreenMode(value);
+    if (next === this.screenMode) {
+      return;
+    }
+    this.screenMode = next;
     this.emit();
-    this.host.notify(this.isFillScreen ? '画面：铺满' : '画面：3:2 ~ 19:10 留边', 2000);
-    await this.shellPrefs.saveFillScreen(this.isFillScreen);
+    this.host.notify('画面：' + screenModeLabel(next), 2000);
+    await this.shellPrefs.saveScreenMode(next);
   }
 
   /** 切换 PC/电脑模式启动时全屏，并持久化；PC 形态下立即应用。 */
@@ -363,6 +386,24 @@ export class ShellSettingsController {
     this.host.notify(this.pcStartFullscreen ? '启动时全屏：开启' : '启动时全屏：关闭', 2000);
     await this.shellPrefs.savePcStartFullscreen(this.pcStartFullscreen);
     this.host.applyPcStartFullscreen(this.pcStartFullscreen);
+  }
+
+  /**
+   * 切换渲染分辨率：持久化后重建注入脚本并重载页面，
+   * 让 Cocos 在创建 WebGL 上下文之前读取新的像素比。
+   */
+  async setRenderResolution(value: string): Promise<void> {
+    const next: string = normalizeRenderResolution(value);
+    if (next === this.renderResolution) {
+      return;
+    }
+    this.renderResolution = next;
+    this.emit();
+    await this.shellPrefs.saveRenderResolution(next);
+    console.info(`[shell] 切换渲染分辨率: ${next}%，即将重启负载`);
+    this.closeShellSettings();
+    this.host.notify(`渲染分辨率：${next}%，正在重启游戏负载…`, 3500);
+    this.host.reloadWebWithRenderResolution(next);
   }
 
   /** 页面不可见：停止投票并关闭设置面板（清理轮询定时器）。 */

@@ -15,6 +15,7 @@ import {
 } from './SettingsStyle';
 import { parseVp } from '../../common/AspectRatio';
 import { controlModeLabel } from '../../common/ControlMode';
+import { DEFAULT_SCREEN_MODE, screenModeLabel } from '../../common/ScreenMode';
 import { SettingsControlSection } from './SettingsControlSection';
 import { SettingsScreenSection } from './SettingsScreenSection';
 import { SettingsRefreshSection } from './SettingsRefreshSection';
@@ -42,9 +43,10 @@ import { AppStorageItem, formatStorageBytes } from '../../services/files/AppStor
 @Component
 export struct SettingsPanel {
   // —— 显示值（父组件传入） ——
-  @Prop isFillScreen: boolean = true;
+  @Prop screenMode: string = DEFAULT_SCREEN_MODE;
   @Prop pcStartFullscreen: boolean = false;
   @Prop showPcFullscreenOption: boolean = false;
+  @Prop renderResolution: string = '100';
   @Prop controlMode: string = 'touch';
   @Prop currentRefresh: number = 0;
   @Prop expectedRefresh: string = '120';
@@ -53,7 +55,8 @@ export struct SettingsPanel {
   @Prop refreshStateDetail: string = '';
   @Prop refreshStateTone: string = 'bad'; // good | partial | bad | neutral
   @Prop supportedText: string = '';       // 例：30 / 60 / 90 / 120 / 144 Hz（父组件拼好）
-  @Prop engineFrameRate: string = '—';    // 帧率上限
+  @Prop engineFrameRate: string = '—';    // 引擎实际帧率上限（cc.game.frameRate）
+  @Prop inGameFrameRate: string = '—';    // 游戏内「最大帧率」设置
   @Prop engineFpsMeasured: string = '—';  // 实测（引擎循环帧数）
   @Prop schedulerFrameRate: string = '已关闭';
   @Prop frameSchedulerOn: boolean = false;
@@ -77,8 +80,9 @@ export struct SettingsPanel {
 
   // —— 动作（父组件实现） ——
   onClose: () => void = () => { };
-  onToggleFill: () => void = () => { };
+  onPickScreenMode: (value: string) => void = (value: string) => { };
   onTogglePcStartFullscreen: () => void = () => { };
+  onPickRenderResolution: (value: string) => void = (value: string) => { };
   onPickControlMode: (value: string) => void = (value: string) => { };
   onPickRefresh: (value: string) => void = () => { };
   onRefreshEngine: () => void = () => { };
@@ -249,6 +253,11 @@ export struct SettingsPanel {
     return this.detailContentWidth() >= 360;
   }
 
+  /** 画面是三档选项，并排需要更宽；不足 520vp 时改纵向排列，避免说明文字被截断。 */
+  private useWideScreenOptions(): boolean {
+    return this.detailContentWidth() >= 520;
+  }
+
   private canShowNavSummary(): boolean {
     return !this.isCompact() && this.navWidth() >= 200;
   }
@@ -257,7 +266,7 @@ export struct SettingsPanel {
 
   private navSummary(index: number): string {
     if (index === 0) {
-      return this.isFillScreen ? '铺满' : '留边';
+      return screenModeLabel(this.screenMode);
     }
     if (index === 1) {
       return controlModeLabel(this.controlMode);
@@ -310,7 +319,7 @@ export struct SettingsPanel {
 
   private sectionSubtitle(): string {
     if (this.section === 0) {
-      return '选择游戏画面的铺满或留边方式。';
+      return '选择游戏画面的显示方式与渲染分辨率。';
     }
     if (this.section === 1) {
       return '选择触摸或鼠标为主的游戏交互方式；切换后立即重启当前游戏负载。';
@@ -319,7 +328,7 @@ export struct SettingsPanel {
       return '向系统声明期望刷新率；是否生效以当前屏幕与系统策略为准。';
     }
     if (this.section === 3) {
-      return 'GP-Next 的帧率上限、实验调度与实测帧数。';
+      return '引擎实际帧率上限、游戏内「最大帧率」、实验调度与实测帧数。';
     }
     if (this.section === 4) {
       return '导出或导入全部存档与模组数据。';
@@ -501,13 +510,15 @@ export struct SettingsPanel {
     Column() {
       if (this.section === 0) {
         SettingsScreenSection({
-          isFillScreen: this.isFillScreen,
+          screenMode: this.screenMode,
           pcStartFullscreen: this.pcStartFullscreen,
           showPcFullscreenOption: this.showPcFullscreenOption,
+          renderResolution: this.renderResolution,
           isCompact: this.isCompact(),
-          wideLayout: this.useWideOptions(),
-          onToggleFill: () => { this.onToggleFill(); },
-          onTogglePcStartFullscreen: () => { this.onTogglePcStartFullscreen(); }
+          wideLayout: this.useWideScreenOptions(),
+          onPickScreenMode: (value: string) => { this.onPickScreenMode(value); },
+          onTogglePcStartFullscreen: () => { this.onTogglePcStartFullscreen(); },
+          onPickRenderResolution: (value: string) => { this.onPickRenderResolution(value); }
         })
       } else if (this.section === 1) {
         SettingsControlSection({
@@ -531,6 +542,7 @@ export struct SettingsPanel {
       } else if (this.section === 3) {
         SettingsEngineSection({
           engineFrameRate: this.engineFrameRate,
+          inGameFrameRate: this.inGameFrameRate,
           engineFpsMeasured: this.engineFpsMeasured,
           schedulerFrameRate: this.schedulerFrameRate,
           frameSchedulerOn: this.frameSchedulerOn,

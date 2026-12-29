@@ -211,20 +211,8 @@ export const GPNEXT_SHIM: string = `(function () {
   };
   window.__TAURI_IPC_KEY__ = '__TAURI_IPC_KEY__';
 
-  // GP-Next 上游把 JS Modding 锁成"只能在开发者控制台打开"（面板里的开关会强制置回 false）。
-  // 单机 HAP 场景下由壳层直接打开：必须写在 GP-Next 初始化之前，settings-store 启动时才会读到。
-  try {
-    var stored = localStorage.getItem('gp-next-settings');
-    var settings = stored ? JSON.parse(stored) : {};
-    if (!settings.experimental) { settings.experimental = {}; }
-    if (settings.experimental.jsModding !== true) {
-      settings.experimental.jsModding = true;
-      localStorage.setItem('gp-next-settings', JSON.stringify(settings));
-      console.info('[gp-next-shim] 已启用 JS Modding');
-    }
-  } catch (err) {
-    console.warn('[gp-next-shim] 写入 jsModding 开关失败', err);
-  }
+  // JS Modding 由 GP-Next 自身面板的开关管理并持久化到 gp-next-settings；
+  // 壳层不再强制改写，避免覆盖用户在面板里的选择（默认值由 GP-Next 自己决定）。
 
   // ==================== 隐藏面板热键徽标（左上角那个 F9） ====================
   // payload 的叠加层会在左上角**无条件**画一个热键提示徽标（overlay-*.js 里的

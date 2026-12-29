@@ -77,5 +77,5 @@ GP-Next 桥
 - **控制器归属单一**：`WebSession` 持有 ArkWeb controller 和页面能力；`GameWebView`、业务组件和设置展示组件都不持有 controller 或 `@State` 业务逻辑。
 - **设置逻辑与展示分离**：`ShellSettingsController` 负责状态、定时器、刷新率投票与控制模式切换；`SettingsPanel` 与各分区只接收 Props、转发回调。
 - **GP-Next 路径安全**：所有外部桥命令先经 `GpNextDispatcher` 分发，文件访问统一经过 `GpNextPathGuard` 的数据根校验；GP-Next 数据不写入游戏只读负载目录。
-- **持久化分工**：`PreferenceStore` 负责页面白名单键的自动镜像与退出前刷出；`ShellPrefs` 只负责壳层偏好（铺满、期望刷新率、操控方式、提示标记）；`StorageBackup` 负责全量导出/导入。
+- **持久化分工**：`PreferenceStore` 负责页面白名单键的自动镜像与退出前刷出；`ShellPrefs` 只负责壳层偏好（画面模式、期望刷新率、操控方式、提示标记）；`StorageBackup` 负责全量导出/导入。
 - **页面安全与原生弹框**：ArkWeb 无默认 alert/confirm/prompt 弹框，由 `JsDialogController` 与 `JsDialogOverlay` 全量接管，避免未回调 `JsResult` 阻塞渲染进程。

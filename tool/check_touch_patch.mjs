@@ -37,7 +37,7 @@ function makeTarget(name, id, classes) {
 /** 每次 loadMachine() 重建的记录器与假时钟 */
 let rec = null;
 
-function loadMachine() {
+function loadMachine(opts = {}) {
   const events = [];
   const timers = [];
   let now = 0;
@@ -80,6 +80,7 @@ function loadMachine() {
 
   const win = {
     NativeStorage: nativeStorage,
+    __pvzGameClickCooldownDisabled: opts.cooldownDisabled === true,
     _handlers: {},
     addEventListener(type, fn) { (win._handlers[type] ||= []).push(fn); },
     getComputedStyle(node) { return (node && node._cs) || { position: "static", pointerEvents: "auto", display: "block" }; },
@@ -696,6 +697,38 @@ test('㉜ 双指右键：定位 move 先于右键 down，右键 up 按帧闸门�
 });
 
 
+
+// ---------- 契约 34~35：触摸模式（游戏点击冷却已清零）不再走 3 帧闸门 ----------
+test('㉞ 触摸模式：快速轻点不强制等 3 帧，松手当下立即补 down+up', () => {
+  const m = loadMachine({ cooldownDisabled: true });
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 30, 30)] });
+  m.tick(5);
+  m.fire('touchend', { target: m.canvas, points: [] });
+  const downs = m.events.filter((e) => e.type === 'mousedown' && e.button === 0);
+  const ups = m.events.filter((e) => e.type === 'mouseup' && e.button === 0);
+  assert.equal(downs.length, 1, '松手时应补发 down');
+  assert.equal(ups.length, 1, '触摸模式松手应立即发 up（不得等 3 帧）');
+  assert.equal(ups[0].at, downs[0].at, 'down/up 应在同一时刻派发（实际 ' + downs[0].at + '→' + ups[0].at + 'ms）');
+});
+
+test('㉟ 触摸模式：低帧率连续轻点立即全部派发，不积压到触摸结束后', () => {
+  const m = loadMachine({ cooldownDisabled: true });
+  m.setFrameMs(80);
+  for (let i = 1; i <= 5; i++) {
+    m.fire('touchstart', { target: m.canvas, points: [p(1, 30 + i, 30)] });
+    m.tick(20);
+    m.fire('touchend', { target: m.canvas, points: [] });
+    const downs = m.events.filter((e) => e.type === 'mousedown' && e.button === 0).length;
+    const ups = m.events.filter((e) => e.type === 'mouseup' && e.button === 0).length;
+    assert.equal(downs, i, '第 ' + i + ' 次轻点的 down 应立即发出');
+    assert.equal(ups, i, '第 ' + i + ' 次轻点的 up 应立即发出（不积压）');
+  }
+  const seq = typesOf(m.events).filter((t) => t === 'mousedown' || t === 'mouseup');
+  for (let i = 0; i < seq.length; i += 2) {
+    assert.equal(seq[i], 'mousedown', '事件必须成对且 down 在前');
+    assert.equal(seq[i + 1], 'mouseup');
+  }
+});
 
 // ---------- 汇总 ----------
 let failed = 0;

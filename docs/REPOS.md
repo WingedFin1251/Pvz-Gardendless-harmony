@@ -82,7 +82,7 @@ git -C <gpnext> fetch lite
 
 4. **基础版（`Gardendless`）归档前已合并壳层的通用改进**（提交 `97c84fd`）：画面比例约束 3:2 ~ 19:10、
    `onAreaChange` 实测容器尺寸、2in1 窗口分流、`loadContent` 竞态修复、`getRawFileContent` 替换废弃接口。
-   与 GP-Next 有关的部分（GP 按钮、铺满开关、`preferences` 键 `webview_fullscreen`）**不进入基础版**。
+与 GP-Next 有关的部分（GP 按钮、画面模式、`preferences` 键 `screen_mode`）**不进入基础版**。
    此外基础版删除了一处早期版本遗留的 30×30 透明 GP-Next 调试按钮（基础版 payload 中没有任何 `gpNext`
    挂载点，该按钮恒为死代码，且会吞掉画面左上角的游戏点击）；
    若后续游戏更新重新带回该钩子，同步负载时需自行取舍。

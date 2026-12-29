@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { GPNEXT_SHIM } from '../../common/GpNextShim';
+import { CONTROL_MODE_TOUCH, normalizeControlMode } from '../../common/ControlMode';
 import { PAYLOAD_DIR } from './PayloadServer';
 
 /** 注入脚本片段名：顺序与拼接规则只在 buildStartupInjectedScript 一处维护 */
@@ -31,22 +32,31 @@ function readRawText(context: common.UIAbilityContext, name: string): string {
  * 待应用的导入数据必须放在整条脚本最末尾，确保 setItem 钩子已经安装、而负载代码还没执行。
  */
 export function buildStartupInjectedScript(context: common.UIAbilityContext,
-  pendingImportJson: string): StartupScriptBundle {
+  pendingImportJson: string, renderResolution: string = '100',
+  controlMode: string = CONTROL_MODE_TOUCH): StartupScriptBundle {
   const storageBridge: string = readRawText(context, STORAGE_BRIDGE_RAWFILE);
   const perfHooks: string = readRawText(context, PERF_HOOKS_RAWFILE);
   const touchPatch: string = readRawText(context, TOUCH_PATCH_RAWFILE);
+  const resolutionNumber: number = Number(renderResolution);
+  const renderScale: number = resolutionNumber === 75 ? 0.75 : (resolutionNumber === 50 ? 0.5 : 1);
+  // 触摸变体 index.touch.js 把游戏的 MouseClickCoolingDown 清零（见 agent/domains/control-mode.md），
+  // touchPatch 据此决定是否还需要“跨游戏两帧”的按钮闸门；鼠标模式保持原版冷却。
+  const cooldownDisabled: boolean = normalizeControlMode(controlMode) === CONTROL_MODE_TOUCH;
+  const configPrefix: string = 'window.__pvzRenderScale = ' + renderScale + ';\n'
+    + 'window.__pvzGameClickCooldownDisabled = ' + (cooldownDisabled ? 'true' : 'false') + ';\n';
   if (touchPatch.length > 0) {
-    const baseScript: string = GPNEXT_SHIM + '\n;\n' + storageBridge + '\n;\n' + perfHooks + '\n;\n' + touchPatch;
+    const baseScript: string = configPrefix + GPNEXT_SHIM + '\n;\n' + storageBridge + '\n;\n'
+      + perfHooks + '\n;\n' + touchPatch;
     let injected: string = baseScript;
     if (pendingImportJson.length > 0) {
       injected += '\n;\nwindow.__pvzApplyImportSync(' + JSON.stringify(pendingImportJson) + ');';
       console.info(`[A6] 已内联待应用导入数据到注入脚本末尾（${pendingImportJson.length} 字符）`);
     }
-    console.info(`注入脚本就绪: shim ${GPNEXT_SHIM.length} B + storage ${storageBridge.length} B + perf ${perfHooks.length} B + touch ${touchPatch.length} B`);
+    console.info(`注入脚本就绪: shim ${GPNEXT_SHIM.length} B + storage ${storageBridge.length} B + perf ${perfHooks.length} B + touch ${touchPatch.length} B + render=${renderResolution}% + control=${controlMode}`);
     return { baseScript: baseScript, injectedScript: injected };
   }
   console.error('touchPatch.js 内容为空，仅注入 shim');
-  return { baseScript: GPNEXT_SHIM, injectedScript: GPNEXT_SHIM };
+  return { baseScript: configPrefix + GPNEXT_SHIM, injectedScript: configPrefix + GPNEXT_SHIM };
 }
 
 /**

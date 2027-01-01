@@ -1,9 +1,11 @@
 /**
  * 壳层「画面」显示模式的共享常量与归一化。
  *
- * raw：不处理——WebView 直接使用整个全屏区域，画面比例由游戏自身适配；
+ * raw：铺满——WebView 直接使用整个区域，游戏保持设计高度铺满；宽窗展示更多横向画面，
+ *      窄于 16:10 时裁切左右两侧，永远不出现黑边、不变形；
  * fit：留边——按 3:2 ~ 19:10 比例居中显示，多余区域留黑边；
- * stretch：强制拉伸——先按留边尺寸渲染，再非等比拉伸铺满屏幕（可能变形）。
+ * stretch：强制拉伸——先按 16:10 ~ 19:10 的完整画面渲染并铺满，再非等比拉伸到窗口
+ *          （可能变形；手机 20:9 使用 19:10 源画面，平板 3:2 使用 16:10）。
  */
 export const SCREEN_MODE_RAW: string = 'raw';
 export const SCREEN_MODE_FIT: string = 'fit';
@@ -24,7 +26,7 @@ export function normalizeScreenMode(value: string): string {
 export function screenModeLabel(value: string): string {
   const mode: string = normalizeScreenMode(value);
   if (mode === SCREEN_MODE_RAW) {
-    return '不处理';
+    return '铺满';
   }
   if (mode === SCREEN_MODE_STRETCH) {
     return '强制拉伸';

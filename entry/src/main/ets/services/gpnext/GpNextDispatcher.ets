@@ -330,6 +330,19 @@ export class GpNextDispatcher {
       case 'cloud_save_failed':
         return 'null';
 
+      // GP-NL 新增的 Nest 账号 / Nest 导入能力依赖桌面多窗口、账号登录和事件通道，
+      // 当前 HAP 壳层没有这些原生能力。明确报不支持，避免调用方拿到伪成功结果。
+      case 'nest_account_status':
+      case 'nest_account_action':
+      case 'nest_account_open':
+      case 'nest_account_token':
+      case 'nest_account_token_context':
+        throw new Error('当前平台暂不支持 Nest 账号绑定');
+      case 'download_nest_import':
+        throw new Error('当前平台暂不支持 Nest 导入');
+      case 'take_next_nest_import':
+        return 'null';
+
       // ---- 以下为移动端无意义或未接的能力，按"静默成功"处理 ----
       case 'plugin:deep-link|get_current':
         return '[]';
@@ -344,6 +357,7 @@ export class GpNextDispatcher {
       case 'plugin:drpc|spawn_thread':
       case 'plugin:drpc|destroy_thread':
       case 'plugin:drpc|set_activity':
+      case 'set_discord_activity':
       case 'update_macos_menu':
       case 'open_devtools':
         return 'null';

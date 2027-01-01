@@ -26,16 +26,26 @@ const DESKTOP_MAIN_SCRIPT: string = PAYLOAD_DIR + 'assets/main/index.js';
 const TOUCH_MAIN_SCRIPT: string = PAYLOAD_DIR + 'assets/main/index.touch.js';
 
 /**
- * 大模组低内存导入覆盖层：只针对当前 GP-Next 0.16.31 的三个 hashed 模块，
+ * 负载覆盖层：GP-NL 1.7.3 大模组低内存导入的三个 hashed 模块与启动模块的视口 hook。
  * 原始 `rawfile/game/` 保持原样，修正版纳入 Git 放在 rawfile/gpnext-overrides/。
  * 换上游负载后 hashed 文件名变化，这里不会误命中；届时按新文件名重新生成覆盖模块。
  */
 const GP_NEXT_OVERRIDE_FILES: string[] = [
-  PAYLOAD_DIR + 'assets/mod-package-picker-BSXKTWcy.js',
-  PAYLOAD_DIR + 'assets/local-pack-sync-DxGF4woZ.js',
-  PAYLOAD_DIR + 'assets/pack-install-store-C1LPRXIN.js'
+  PAYLOAD_DIR + 'assets/game-BTc_1rNr.js',
+  PAYLOAD_DIR + 'assets/mod-package-picker-Ck8a92F0.js',
+  PAYLOAD_DIR + 'assets/local-pack-sync-B2iNd-NM.js',
+  PAYLOAD_DIR + 'assets/pack-install-store-Cdl56WHg.js'
 ];
 const GP_NEXT_OVERRIDE_DIR: string = 'gpnext-overrides/';
+
+/**
+ * 非 hashed JS 的 CodeCache 修订号。
+ *
+ * `$rawfile` 直传时无法取得字节长度，ResponseDataID 原先只含路径；而 index.touch.js
+ * 等路径在更新后保持不变，内核可能继续执行旧 CodeCache。
+ * 修改这些 JS 后递增本值，强制丢弃旧编译缓存。
+ */
+const RESPONSE_CACHE_REVISION: string = 'gpnl-0.16.44-viewport-1';
 
 /** 留在 rawfile 根、由壳层自己提供的文件：不补负载前缀 */
 const SHELL_ROOT_FILES: string[] = ['touchPatch.js', 'storageBridge.js', 'perfHooks.js'];
@@ -181,12 +191,14 @@ export class PayloadServer {
     response.setResponseMimeType(mime);
     response.setResponseCode(200);
     response.setReasonMessage('OK');
-    // CodeCache：值随"路径 + 字节长度"变化；`$rawfile` 直传时拿不到长度，就只用路径
-    // （负载资源名本身带内容哈希，负载更新 ⇒ 路径变 ⇒ 值也随之变）。
+    // CodeCache：值随"路径 + 修订号 + 字节长度"变化。`$rawfile` 直传时拿不到长度，
+    // 未带内容哈希的改写 JS 依赖 RESPONSE_CACHE_REVISION 手动失效旧缓存。
     // 官方另有"响应长度 ≥1024 才生成"的条件，那是内核侧的判断，这里不必自己筛。
     if (mime === 'application/javascript' && path !== undefined) {
       const byteLength = PayloadServer.dataByteLength(data);
-      const seed = byteLength > 0 ? `${path}:${byteLength}` : path;
+      const seed = byteLength > 0
+        ? `${path}:${RESPONSE_CACHE_REVISION}:${byteLength}`
+        : `${path}:${RESPONSE_CACHE_REVISION}`;
       response.setResponseHeader([{ headerKey: 'ResponseDataID', headerValue: PayloadServer.codeCacheId(seed) }]);
     }
     response.setResponseIsReady(true);

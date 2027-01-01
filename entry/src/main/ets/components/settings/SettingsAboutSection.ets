@@ -30,7 +30,7 @@ export struct SettingsAboutSection {
       return 'pvzge.com';
     }
     if (kind === 'upstream') {
-      return 'github.com/Gzh0821/pvzge_web';
+      return 'github.com/leogp4343/gp-next-leoremake';
     }
     return '';
   }

@@ -40,7 +40,7 @@ import { applyPcWindowMode, isPcWindowMode } from '../services/window/PcWindowMo
 // 按钮的外观与几何常量（大小 / 留白 / 贴边宽度 / 触摸容差）在 components/GpFloatingButton.ets
 const GP_BUTTON_HIDE_DELAY: number = 4000;
 
-// 画面比例约束区间（3:2 ~ 17:9）与换算逻辑都在 common/AspectRatio.ets
+// 画面比例约束区间（3:2 ~ 19:10）与换算逻辑都在 common/AspectRatio.ets
 
 // 壳层自己的偏好键名与默认值都在 services/storage/ShellPrefs.ets（与 PreferenceStore 分工不同）
 
@@ -121,7 +121,7 @@ struct CocosJSApp {
   @State containerW: number = 0;
   @State containerH: number = 0;
 
-  // 画面模式：raw 不处理 / fit 留边（3:2 ~ 19:10）/ stretch 强制拉伸铺满
+  // 画面模式：raw 铺满（按高度，窄窗裁边）/ fit 留边（3:2 ~ 19:10）/ stretch 强制拉伸铺满
   @State screenMode: string = DEFAULT_SCREEN_MODE;
   @State private renderResolution: string = '100';
   @State private pcStartFullscreen: boolean = false;

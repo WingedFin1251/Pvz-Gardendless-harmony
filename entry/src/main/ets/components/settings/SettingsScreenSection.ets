@@ -140,7 +140,7 @@ export struct SettingsScreenSection {
       if (this.wideLayout) {
         Row({ space: 10 }) {
           Row() {
-            this.screenOption(SCREEN_MODE_RAW, '不处理', '由游戏自行适配')
+            this.screenOption(SCREEN_MODE_RAW, '铺满', '按高度铺满，窄窗裁边')
           }
           .layoutWeight(1)
 
@@ -158,7 +158,7 @@ export struct SettingsScreenSection {
         .alignItems(VerticalAlign.Top)
       } else {
         Column({ space: 8 }) {
-          this.screenOption(SCREEN_MODE_RAW, '不处理', '由游戏自行适配')
+          this.screenOption(SCREEN_MODE_RAW, '铺满', '按高度铺满，窄窗裁边')
           this.screenOption(SCREEN_MODE_FIT, '留边', '按比例保留黑边')
           this.screenOption(SCREEN_MODE_STRETCH, '强制拉伸', '拉伸铺满，可能变形')
         }
@@ -166,7 +166,7 @@ export struct SettingsScreenSection {
         .alignItems(HorizontalAlign.Start)
       }
 
-      Text('不处理：直接使用全屏区域，画面比例由游戏自身适配；留边：按 3:2–19:10 比例完整显示，多余部分留黑边；强制拉伸：把留边后的画面拉伸铺满屏幕，可能变形。')
+      Text('铺满：保持 16:10 设计高度铺满窗口，宽屏展示更多横向画面，窄于 16:10 时裁切左右两侧；留边：按 3:2–19:10 比例完整显示，多余部分留黑边；强制拉伸：先按 16:10–19:10 的完整画面铺满，再拉伸到窗口，可能变形。')
         .fontSize(this.bodyFontSize())
         .fontColor($r('app.color.panel_text_secondary'))
         .lineHeight(this.isCompact ? 18 : 20)

@@ -37,7 +37,7 @@ function makeTarget(name, id, classes) {
 /** 每次 loadMachine() 重建的记录器与假时钟 */
 let rec = null;
 
-function loadMachine() {
+function loadMachine(opts = {}) {
   const events = [];
   const timers = [];
   let now = 0;
@@ -72,13 +72,14 @@ function loadMachine() {
 
   const nativeStorage = {
     saveToNative: (k, v) => { nativeCalls.push({ k, v }); return Promise.resolve(); },
-    persistedKeys: () => Promise.resolve([]),
-    loadFromNative: () => Promise.resolve(''),
+    persistedKeys: () => Promise.resolve(JSON.stringify(Object.keys(opts.nativeValues || {}))),
+    loadFromNative: (k) => Promise.resolve((opts.nativeValues || {})[k] || ''),
     saveToNativeSync: () => 0,
   };
 
   const win = {
     NativeStorage: nativeStorage,
+    __gpLegacyScrollMigration: opts.legacyScrollMigration === true,
     _handlers: {},
     addEventListener(type, fn) { (win._handlers[type] ||= []).push(fn); },
     getComputedStyle(node) { return (node && node._cs) || { position: "static", pointerEvents: "auto", display: "block" }; },
@@ -204,6 +205,65 @@ test('⑪ visibilitychange(hidden) 必须把待发镜像刷出去', () => {
   m.fireDoc('visibilitychange');
   assert.equal(m.nativeSaveCount(), 1, '隐藏时必须补发（实际 ' + m.nativeSaveCount() + '）');
   assert.equal(m.lastNativeValue('PvZ2_PlayerProperties'), 'pending', '补发的必须是待发值');
+});
+
+async function asyncTest(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+  } catch (e) {
+    results.push({ name, ok: false, err: e.message });
+  }
+}
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+await asyncTest('⑫ 触摸模式恢复时，仅将旧实验值 2.9/360 迁移为 1/0 并写回', async () => {
+  const legacy = {
+    version: 2,
+    locale: 'zh-CN',
+    scrollSensitivity: { enabled: true, wheel: 2.9, discreteMinIntervalMs: 360 },
+  };
+  const m = loadMachine({
+    nativeValues: { 'gp-next-settings': JSON.stringify(legacy) },
+    legacyScrollMigration: true,
+  });
+  await delay(30);
+  const restored = JSON.parse(m.ls.getItem('gp-next-settings'));
+  assert.equal(restored.scrollSensitivity.wheel, 1, '旧 wheel 2.9 应迁回 1');
+  assert.equal(restored.scrollSensitivity.discreteMinIntervalMs, 0, '旧 360ms 间隔应迁回 0');
+  assert.equal(restored.locale, 'zh-CN', '其它设置必须保留');
+  m.tick(300);
+  const mirrored = JSON.parse(m.lastNativeValue('gp-next-settings'));
+  assert.equal(mirrored.scrollSensitivity.wheel, 1, '迁移结果应镜像回原生 Preferences');
+  assert.equal(mirrored.scrollSensitivity.discreteMinIntervalMs, 0);
+});
+
+await asyncTest('⑬ 鼠标模式或用户自定义值不得被滚动迁移改写', async () => {
+  const legacy = {
+    version: 2,
+    scrollSensitivity: { enabled: true, wheel: 2.9, discreteMinIntervalMs: 360 },
+  };
+  const mouseMode = loadMachine({
+    nativeValues: { 'gp-next-settings': JSON.stringify(legacy) },
+    legacyScrollMigration: false,
+  });
+  await delay(30);
+  let restored = JSON.parse(mouseMode.ls.getItem('gp-next-settings'));
+  assert.equal(restored.scrollSensitivity.wheel, 2.9, '鼠标模式不应触碰滚动设置');
+  assert.equal(restored.scrollSensitivity.discreteMinIntervalMs, 360);
+
+  const custom = {
+    version: 2,
+    scrollSensitivity: { enabled: true, wheel: 2.9, discreteMinIntervalMs: 300 },
+  };
+  const touchCustom = loadMachine({
+    nativeValues: { 'gp-next-settings': JSON.stringify(custom) },
+    legacyScrollMigration: true,
+  });
+  await delay(30);
+  restored = JSON.parse(touchCustom.ls.getItem('gp-next-settings'));
+  assert.equal(restored.scrollSensitivity.wheel, 2.9, '非精确旧实验值不得迁移');
+  assert.equal(restored.scrollSensitivity.discreteMinIntervalMs, 300);
 });
 
 // ---------- 汇总 ----------

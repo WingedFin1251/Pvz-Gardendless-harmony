@@ -11,7 +11,7 @@ import {
  * 壳层**自己**的偏好读写。
  *
  * ⚠️ 与 `services/storage/PreferenceStore.ets` 分工不同，别混：
- *   · **本文件**：壳层自己的键 —— `screen_mode`（不处理/留边/强制拉伸）、`expected_refresh`（期望刷新率）、
+ *   · **本文件**：壳层自己的键 —— `screen_mode`（铺满/留边/强制拉伸）、`expected_refresh`（期望刷新率）、
  *     `control_mode`（触摸为主 / 鼠标为主）、`settings_hint_seen`（首次提示只弹一次）、
  *     `pc_start_fullscreen`（PC/电脑模式启动时全屏）、`render_resolution`（渲染分辨率百分比）。
  *     键名与默认值都定义在这里，页面只调用方法。
@@ -24,7 +24,7 @@ import {
 
 /** 旧版"铺满画面"布尔偏好的键名，仅作为 screen_mode 迁移来源 */
 export const PREF_WEB_FULLSCREEN: string = 'webview_fullscreen';
-/** 画面显示模式的键名（`raw` 不处理 / `fit` 留边 / `stretch` 强制拉伸） */
+/** 画面显示模式的键名（`raw` 铺满 / `fit` 留边 / `stretch` 强制拉伸） */
 export const PREF_SCREEN_MODE: string = 'screen_mode';
 /** 期望刷新率偏好的键名（`off` / `60` / `120` / `max`） */
 export const PREF_EXPECTED_REFRESH: string = 'expected_refresh';
@@ -75,7 +75,7 @@ export class ShellPrefs {
 
   /**
    * 读画面显示模式。
-   * 新键 `screen_mode` 缺失或被写坏时，按旧布尔键迁移：true = 不处理，false/缺失 = 留边。
+   * 新键 `screen_mode` 缺失或被写坏时，按旧布尔键迁移：true = 铺满，false/缺失 = 留边。
    */
   async loadScreenMode(): Promise<string> {
     const store = this.prefs;

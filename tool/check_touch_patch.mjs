@@ -27,7 +27,10 @@ function makeTarget(name, id, classes) {
     dispatched: [],
     dispatchEvent(ev) {
       el.dispatched.push(ev.type);
-      rec.events.push({ type: ev.type, to: name, button: ev.button, buttons: ev.buttons, deltaY: ev.deltaY, at: rec && rec.now ? rec.now() : 0 });
+      rec.events.push({
+        type: ev.type, to: name, button: ev.button, buttons: ev.buttons, deltaY: ev.deltaY,
+        clientX: ev.clientX, clientY: ev.clientY, at: rec && rec.now ? rec.now() : 0
+      });
       return true;
     },
   };
@@ -655,6 +658,24 @@ test('㉚ 双指横向大位移：越过死区后不发 0 位移 wheel，也不�
   m.tick(20);
   assert.equal(m.events.filter((e) => e.type === 'wheel').length, 0, '纵向无变化不应发 0 位移 wheel');
   assert.equal(m.events.filter((e) => e.type === 'mousedown' && e.button === 2).length, 0, '横向越过死区后不得误发右键');
+});
+
+test('㊱ 双指滚动先把当前中点同步成鼠标位置，再发 wheel', () => {
+  const m = loadMachine();
+  m.fire('touchstart', { target: m.canvas, points: [p(1, 100, 100), p(2, 140, 100)] });
+  m.tick(10);
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 114), p(2, 140, 114)] });
+  const wheelIndex = m.events.findIndex((e) => e.type === 'wheel');
+  assert.ok(wheelIndex >= 0, '越过死区应发出 wheel');
+  const syncMove = m.events.slice(0, wheelIndex).reverse().find((e) => e.type === 'mousemove');
+  assert.ok(syncMove, 'wheel 前必须先把双指中点同步给游戏鼠标');
+  assert.equal(syncMove.clientX, 120, '同步 move 的 X 必须是双指中点');
+  assert.equal(syncMove.clientY, 114, '同步 move 的 Y 必须是双指中点');
+  const moveCount = m.events.filter((e) => e.type === 'mousemove').length;
+  m.fire('touchmove', { target: m.canvas, points: [p(1, 100, 120), p(2, 140, 120)] });
+  assert.equal(m.events.filter((e) => e.type === 'wheel').length, 2, '中点未漂移超出死区时仍应继续滚动');
+  assert.equal(m.events.filter((e) => e.type === 'mousemove').length, moveCount,
+    '中点漂移未超过 12px 时不应每帧重复补 move');
 });
 
 test('㉛ 左键发出后的拖拽：小于 3px 的连续移动仍逐帧派发 move', () => {

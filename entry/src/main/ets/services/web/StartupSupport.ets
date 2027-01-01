@@ -9,6 +9,7 @@ import { PAYLOAD_DIR } from './PayloadServer';
 const TOUCH_PATCH_RAWFILE: string = 'touchPatch.js';
 const STORAGE_BRIDGE_RAWFILE: string = 'storageBridge.js';
 const PERF_HOOKS_RAWFILE: string = 'perfHooks.js';
+const VIEWPORT_BRIDGE_RAWFILE: string = 'viewportBridge.js';
 
 export interface StartupScriptBundle {
   baseScript: string;
@@ -28,7 +29,8 @@ function readRawText(context: common.UIAbilityContext, name: string): string {
 
 /**
  * 拼出 document-start 注入脚本：
- * shim → storage（setItem 钩子先就位）→ perf（早于引擎建 canvas）→ touch → 待应用导入数据。
+ * shim → storage（setItem 钩子先就位）→ perf（早于引擎建 canvas）→ viewport → touch
+ * → 待应用导入数据。
  * 待应用的导入数据必须放在整条脚本最末尾，确保 setItem 钩子已经安装、而负载代码还没执行。
  */
 export function buildStartupInjectedScript(context: common.UIAbilityContext,
@@ -36,6 +38,7 @@ export function buildStartupInjectedScript(context: common.UIAbilityContext,
   controlMode: string = CONTROL_MODE_TOUCH): StartupScriptBundle {
   const storageBridge: string = readRawText(context, STORAGE_BRIDGE_RAWFILE);
   const perfHooks: string = readRawText(context, PERF_HOOKS_RAWFILE);
+  const viewportBridge: string = readRawText(context, VIEWPORT_BRIDGE_RAWFILE);
   const touchPatch: string = readRawText(context, TOUCH_PATCH_RAWFILE);
   const resolutionNumber: number = Number(renderResolution);
   const renderScale: number = resolutionNumber === 75 ? 0.75 : (resolutionNumber === 50 ? 0.5 : 1);
@@ -43,20 +46,26 @@ export function buildStartupInjectedScript(context: common.UIAbilityContext,
   // touchPatch 据此决定是否还需要“跨游戏两帧”的按钮闸门；鼠标模式保持原版冷却。
   const cooldownDisabled: boolean = normalizeControlMode(controlMode) === CONTROL_MODE_TOUCH;
   const configPrefix: string = 'window.__pvzRenderScale = ' + renderScale + ';\n'
-    + 'window.__pvzGameClickCooldownDisabled = ' + (cooldownDisabled ? 'true' : 'false') + ';\n';
+    + 'window.__pvzGameClickCooldownDisabled = ' + (cooldownDisabled ? 'true' : 'false') + ';\n'
+    + 'window.__gpLegacyScrollMigration = ' + (cooldownDisabled ? 'true' : 'false') + ';\n';
+  if (viewportBridge.length === 0) {
+    console.error('viewportBridge.js 内容为空，raw 铺满适配不可用');
+  }
+  const shimScript: string = configPrefix + GPNEXT_SHIM;
   if (touchPatch.length > 0) {
-    const baseScript: string = configPrefix + GPNEXT_SHIM + '\n;\n' + storageBridge + '\n;\n'
-      + perfHooks + '\n;\n' + touchPatch;
+    const baseScript: string = shimScript + '\n;\n' + storageBridge + '\n;\n'
+      + perfHooks + '\n;\n' + viewportBridge + '\n;\n' + touchPatch;
     let injected: string = baseScript;
     if (pendingImportJson.length > 0) {
       injected += '\n;\nwindow.__pvzApplyImportSync(' + JSON.stringify(pendingImportJson) + ');';
       console.info(`[A6] 已内联待应用导入数据到注入脚本末尾（${pendingImportJson.length} 字符）`);
     }
-    console.info(`注入脚本就绪: shim ${GPNEXT_SHIM.length} B + storage ${storageBridge.length} B + perf ${perfHooks.length} B + touch ${touchPatch.length} B + render=${renderResolution}% + control=${controlMode}`);
+    console.info(`注入脚本就绪: shim ${GPNEXT_SHIM.length} B + storage ${storageBridge.length} B + perf ${perfHooks.length} B + viewport ${viewportBridge.length} B + touch ${touchPatch.length} B + render=${renderResolution}% + control=${controlMode}`);
     return { baseScript: baseScript, injectedScript: injected };
   }
   console.error('touchPatch.js 内容为空，仅注入 shim');
-  return { baseScript: configPrefix + GPNEXT_SHIM, injectedScript: configPrefix + GPNEXT_SHIM };
+  const fallbackScript: string = shimScript + '\n;\n' + viewportBridge;
+  return { baseScript: fallbackScript, injectedScript: fallbackScript };
 }
 
 /**

@@ -31,6 +31,34 @@
         return false;
     }
 
+    /**
+     * 旧版手机调参留下的 GP-Next 滚动实验值：wheel=2.9 / discreteMinIntervalMs=360。
+     * 前者把普通滚轮放大 2.9 倍，后者让卡槽/离散滚动最快 360ms 才走一步，实际手感是
+     * “普通滚动飞快、卡槽滚动发黏跳步”。只在触摸模式、且两个值精确等于这组实验值时
+     * 迁回默认 1/0；用户其它自定义值一律保留。
+     */
+    function migrateLegacyScrollSettings(key, value) {
+        if (key !== 'gp-next-settings' || window.__gpLegacyScrollMigration !== true ||
+            typeof value !== 'string') {
+            return value;
+        }
+        try {
+            var settings = JSON.parse(value);
+            var scroll = settings && settings.scrollSensitivity;
+            if (scroll && scroll.enabled !== false &&
+                Math.abs(Number(scroll.wheel) - 2.9) < 0.000001 &&
+                Number(scroll.discreteMinIntervalMs) === 360) {
+                scroll.wheel = 1;
+                scroll.discreteMinIntervalMs = 0;
+                console.warn('[localStorage] 迁移旧版 GP-Next 滚动实验值: wheel 2.9→1, discreteMinIntervalMs 360→0');
+                return JSON.stringify(settings);
+            }
+        } catch (err) {
+            // 损坏的 JSON 保持原样，交给原流程处理
+        }
+        return value;
+    }
+
     function reportKeyOnce(key, value) {
         if (reportedKeys[key]) { return; }
         reportedKeys[key] = true;
@@ -174,7 +202,12 @@
                         console.warn('[localStorage] 跳过回填（本次已导入）: ' + key);
                         return;
                     }
-                    originalSetItem.call(localStorage, key, nativeValue);
+                    var restoredValue = migrateLegacyScrollSettings(key, nativeValue);
+                    originalSetItem.call(localStorage, key, restoredValue);
+                    if (restoredValue !== nativeValue) {
+                        // 走打过钩子的 setItem：把迁移后的值镜像回原生 Preferences，避免每次启动重迁。
+                        localStorage.setItem(key, restoredValue);
+                    }
                     console.log('[localStorage] 恢复 ' + key + ' 成功');
                 }
             }).catch(function(e) { console.error('恢复 ' + key + ' 失败', e); });

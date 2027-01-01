@@ -197,6 +197,8 @@ function isGpPanelElement(target, event) {
 var DELAY_TIME = 16;
 var MOVE_THRESHOLD = 3; // 像素移动阈值：参考Android版 moveThreshold=20f/density≈7物理px，折半为3CSSpx
 var _lastX = 0, _lastY = 0, _lastYScroll = null;
+// 双指滚动开始时先把当前中点同步给游戏鼠标；只在首次/中点漂移超过死区时补一次 move。
+var _lastWheelX = null, _lastWheelY = null;
 
 // ==================== 按下态看门狗 + 游戏帧感知按钮节流 ====================
 // 游戏输入管理器（assets/main/index.js）对 mousedown / mouseup / mousewheel 做了
@@ -231,6 +233,7 @@ var _gestureTarget = null;
 // 双指轻点 → 右键（三指在手机上常被系统手势抢走，且很难同步按下）
 var _twoFingerTap = null;
 var TWO_TAP_MAX_MOVE = 12;   // 双指中点 2D 位移超过它才算滚动；也是滚动启动死区
+var WHEEL_POINTER_SYNC_DISTANCE = 12;   // 滚动中双指中点漂移超过它才再同步一次鼠标位置
 var TWO_FINGER_SCROLL_GAIN = 4;     // 双指纵向 CSS px → 合成 wheel.deltaY 的增益（真机可调）
 var _twoFingerStartX = 0;
 var _twoFingerStartY = 0;
@@ -529,6 +532,8 @@ document.addEventListener("touchstart", function(event) {
     if (isGestureStart) {
         _firstTouchAt = (typeof Date !== "undefined" && Date.now) ? Date.now() : 0;
         _twoFingerScrollActive = false;
+        _lastWheelX = null;
+        _lastWheelY = null;
         // 自愈：上一次按下若没正常抬起，清理残留活动按下态；已完成松手、只是 up 还在队列里的事件不受影响。
         forceCancelActivePress('新的 touchstart 到来时仍有残留按下态');
         if (isGpPanelElement(event.target, event)) {
@@ -666,6 +671,8 @@ document.addEventListener("touchmove", function(event) {
             var moveY = currentY - _twoFingerStartY;
             if (moveX * moveX + moveY * moveY > TWO_TAP_MAX_MOVE * TWO_TAP_MAX_MOVE) {
                 _twoFingerScrollActive = true;
+                _lastWheelX = null;
+                _lastWheelY = null;
                 if (_twoFingerTap) { _twoFingerTap.moved = true; }
             }
         }
@@ -677,13 +684,30 @@ document.addEventListener("touchmove", function(event) {
             if (Math.abs(deltaY) > 0.01) {
                 var canvas = getGameCanvas();
                 if (canvas) {
+                    // 双指滚动不会触发单指 mousemove：先同步当前中点，避免
+                    // UI.onMouseScroll 的 judgeMouseIsIn() 仍使用上一次单指留下的 Mouse._position。
+                    var wheelScreenX = (t1.screenX + t2.screenX) / 2;
+                    var wheelScreenY = (t1.screenY + t2.screenY) / 2;
+                    var wheelMovedX = _lastWheelX === null ? Infinity : currentX - _lastWheelX;
+                    var wheelMovedY = _lastWheelY === null ? Infinity : currentY - _lastWheelY;
+                    if (wheelMovedX * wheelMovedX + wheelMovedY * wheelMovedY >
+                        WHEEL_POINTER_SYNC_DISTANCE * WHEEL_POINTER_SYNC_DISTANCE) {
+                        canvas.dispatchEvent(createMouseEvent("mousemove", {
+                            clientX: currentX,
+                            clientY: currentY,
+                            screenX: wheelScreenX,
+                            screenY: wheelScreenY
+                        }, 0));
+                        _lastWheelX = currentX;
+                        _lastWheelY = currentY;
+                    }
                     canvas.dispatchEvent(new WheelEvent('wheel', {
                         deltaY: deltaY * -TWO_FINGER_SCROLL_GAIN,
                         deltaMode: 0,
                         bubbles: true,
-                        screenX: (t1.screenX + t2.screenX) / 2,
-                        screenY: (t1.screenY + t2.screenY) / 2,
-                        clientX: (t1.clientX + t2.clientX) / 2,
+                        screenX: wheelScreenX,
+                        screenY: wheelScreenY,
+                        clientX: currentX,
                         clientY: currentY,
                         relatedTarget: null
                     }));

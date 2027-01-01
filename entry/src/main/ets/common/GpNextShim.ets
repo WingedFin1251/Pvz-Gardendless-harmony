@@ -22,6 +22,10 @@ export const GPNEXT_SHIM: string = `(function () {
   'use strict';
   if (window.__gpNextNativeReady) { return; }
 
+  // GP-NL 的 preload 通过 isTauri() 判断是否安装 electronAPI 等桌面能力。
+  // 我们的壳层已经用 __TAURI_INTERNALS__ 提供同一套桥，因此必须在页面脚本前声明。
+  window.isTauri = true;
+
 // A14：ArkWeb 把 navigator.platform 报成 "Linux x86_64"（与实际设备无关），
 // 性能页"平台"一行因此显示错误。这里只覆盖 platform（不动 userAgent），
 // 让页面按 HarmonyOS 识别；Cocos 的引擎平台判定走 UA，不受影响。
@@ -142,7 +146,52 @@ export const GPNEXT_SHIM: string = `(function () {
     return undefined;
   }
 
+  // PvP 完整功能目前只做本地归档，不随仓库发布；入口仍保留，但点击时明确提示。
+  // 这里只拦截 pvp_* 命令，不实现登录/账号/面板等任何 PvP 业务。
+  var pvpClosedNoticeAt = 0;
+  function showPvpClosedNotice() {
+    var now = Date.now();
+    if (now - pvpClosedNoticeAt < 5000) { return; }
+    pvpClosedNoticeAt = now;
+    try {
+      var host = document.body || document.documentElement;
+      if (host) {
+        var old = document.getElementById('gp-pvp-closed-notice');
+        if (old && old.parentNode) { old.parentNode.removeChild(old); }
+        var banner = document.createElement('div');
+        banner.id = 'gp-pvp-closed-notice';
+        banner.textContent = '该功能不支持，已关闭';
+        banner.style.cssText = 'position:fixed;left:50%;top:18px;transform:translateX(-50%);' +
+          'z-index:2147483647;pointer-events:none;white-space:nowrap;' +
+          'padding:10px 24px;border-radius:999px;background:rgba(16,16,16,0.92);' +
+          'color:#ffd479;font:600 20px/1.4 system-ui,-apple-system,"HarmonyOS Sans",sans-serif;' +
+          'box-shadow:0 4px 18px rgba(0,0,0,0.45);';
+        host.appendChild(banner);
+        setTimeout(function () {
+          if (banner.parentNode) { banner.parentNode.removeChild(banner); }
+        }, 5000);
+      }
+    } catch (noticeErr) { /* 提示失败不影响入口拦截 */ }
+    try { console.warn('[shim] PvP 入口已关闭：该功能不支持'); } catch (logErr) { }
+  }
+
   function invoke(command, args, headers) {
+    var commandText = String(command || '');
+    if (commandText.indexOf('pvp_') === 0) {
+      if (commandText === 'pvp_window' && args && args.kind === 'foreground' &&
+        args.action === 'visibility') {
+        return Promise.resolve(null);
+      }
+      showPvpClosedNotice();
+      if (commandText === 'pvp_window') { return Promise.resolve(null); }
+      return Promise.resolve({
+        ok: false,
+        status: 0,
+        code: 'NOT_SUPPORTED',
+        needLogin: false,
+        error: '该功能不支持，已关闭'
+      });
+    }
     if (!window.__gpNextNative || typeof window.__gpNextNative.invoke !== 'function') {
       return Promise.reject(new Error('[gp-next-shim] 原生桥尚未就绪: ' + command));
     }
@@ -442,6 +491,12 @@ export const GPNEXT_SHIM: string = `(function () {
     api.isFullScreen = function () { return isFullScreenNow(); };
     api.getCurrentResolutionSync = function () {
       return Math.round(win.innerWidth) + 'x' + Math.round(win.innerHeight);
+    };
+    // GP-NL 0.16.44 进入关卡时会用 electronAPI.isFocused() 判断失焦并自动暂停。
+    // 缺失时 Proxy 空桩会返回 undefined（判成未聚焦），所以**必须显式补齐**。
+    // ArkWeb 的 document.hasFocus() 在触摸场景下可能为 false，这里以页面可见性为准。
+    api.isFocused = function () {
+      return typeof document === 'undefined' ? true : !document.hidden;
     };
     api.onWindowFocused = function (callback) {
       if (typeof callback !== 'function') { return function () {}; }

@@ -14,9 +14,9 @@ const etsDir = path.join(root, 'entry/src/main/ets/services/gpnext');
 const read = (file) => fs.readFileSync(file, 'utf8');
 
 const overrides = {
-  'mod-package-picker-BSXKTWcy.js': ['nativeSnapshotId', 'gp_next_prepare_large_snapshot', 'readBytesAsync'],
-  'local-pack-sync-DxGF4woZ.js': ['e.nativeSnapshotId?e:'],
-  'pack-install-store-C1LPRXIN.js': ['nativeSnapshotId', 'gp_next_install_prepared_snapshot'],
+  'mod-package-picker-Ck8a92F0.js': ['nativeSnapshotId', 'gp_next_prepare_large_snapshot', 'readBytesAsync'],
+  'local-pack-sync-B2iNd-NM.js': ['e.nativeSnapshotId?e:'],
+  'pack-install-store-Cdl56WHg.js': ['nativeSnapshotId', 'gp_next_install_prepared_snapshot'],
 };
 
 const payloadServer = read(path.join(root, 'entry/src/main/ets/services/web/PayloadServer.ets'));

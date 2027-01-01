@@ -1,5 +1,5 @@
 import { webview } from '@kit.ArkWeb';
-import { computeAspectLayout } from '../common/AspectRatio';
+import { computeAspectLayout, computeStretchLayout } from '../common/AspectRatio';
 import {
   DEFAULT_SCREEN_MODE, normalizeScreenMode, SCREEN_MODE_RAW, SCREEN_MODE_STRETCH
 } from '../common/ScreenMode';
@@ -34,15 +34,16 @@ export struct GameWebView {
     if (this.containerW <= 0 || this.containerH <= 0 || mode === SCREEN_MODE_RAW) {
       return { width: '100%', height: '100%', x: 0, y: 0, scaleX: 1, scaleY: 1 };
     }
-    const layout = computeAspectLayout(this.containerW, this.containerH);
-    if (mode === SCREEN_MODE_STRETCH && layout.width > 0 && layout.height > 0) {
-      // 先按留边后的视口尺寸渲染，再从左上角非等比放大到容器大小（可能变形）。
+    if (mode === SCREEN_MODE_STRETCH) {
+      // 源视口限制在 16:10 ~ 19:10；游戏侧适配器保证内容先把源视口铺满，再由 ArkUI 整体拉伸。
+      // 手机 20:9 用 19:10（不再从 16:10 拉 38%），平板 3:2 仍用 16:10（保持原观感）。
+      const stretch = computeStretchLayout(this.containerW, this.containerH);
       return {
-        width: layout.width, height: layout.height, x: 0, y: 0,
-        scaleX: this.containerW / layout.width,
-        scaleY: this.containerH / layout.height
+        width: stretch.width, height: stretch.height, x: 0, y: 0,
+        scaleX: stretch.scaleX, scaleY: stretch.scaleY
       };
     }
+    const layout = computeAspectLayout(this.containerW, this.containerH);
     return {
       width: layout.width, height: layout.height, x: layout.x, y: layout.y, scaleX: 1, scaleY: 1
     };
